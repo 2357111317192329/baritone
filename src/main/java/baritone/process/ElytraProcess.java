@@ -70,6 +70,10 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
     private Goal goal;
     private ElytraBehavior behavior;
     private boolean predictingTerrain;
+    private double landingSpotscandist;
+    private double tmpdist;
+    private int tmpft;
+    private boolean firstadd;
 
     @Override
     public void onLostControl() {
@@ -78,6 +82,10 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         this.landingSpot = null;
         this.reachedGoal = false;
         this.goal = null;
+        this.landingSpotscandist=Baritone.settings().elytralandingspotdistance.value;
+        this.tmpdist=1000000;
+        this.tmpft=0;
+        this.firstadd=true;
         destroyBehaviorAsync();
     }
 
@@ -141,17 +149,35 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         }
         if (ctx.player().isFallFlying() && this.state != State.LANDING && (this.behavior.pathManager.isComplete() || safetyLanding)) {
             final BetterBlockPos last = this.behavior.pathManager.path.getLast();
-            if (last != null && (ctx.player().position().distanceToSqr(last.getCenter()) < (48 * 48) || safetyLanding) && (!goingToLandingSpot || (safetyLanding && this.landingSpot == null))) {
-                logDirect("Path complete, picking a nearby safe landing spot...");
-                BetterBlockPos landingSpot = findSafeLandingSpot(ctx.playerFeet());
-                // if this fails we will just keep orbiting the last node until we run out of rockets or the user intervenes
-                if (landingSpot != null) {
-                    this.pathTo0(landingSpot, true);
-                    this.landingSpot = landingSpot;
+            if (last != null && (!goingToLandingSpot || (safetyLanding && this.landingSpot == null))) {
+                if(ctx.player().position().distanceToSqr(last.getCenter()) < (landingSpotscandist * landingSpotscandist) || safetyLanding){
+                    logDirect("Path complete, picking a nearby safe landing spot...");
+                    BetterBlockPos landingSpot = findSafeLandingSpot(ctx.playerFeet());
+                    // if this fails we will just keep orbiting the last node until we run out of rockets or the user intervenes
+                    if (landingSpot != null) {
+                        this.pathTo0(landingSpot, true);
+                        this.landingSpot = landingSpot;
+                    }
+                    else{
+                        landingSpotscandist=landingSpotscandist+1;
+                        logDirect("No SafeLandingSpot, landingSpotscandist set to"+landingSpotscandist);
+                    }
+                    this.goingToLandingSpot = true;
                 }
-                this.goingToLandingSpot = true;
+                else{
+                    if(this.behavior.remainingFireworkTicks>0 && tmpft==0 && ctx.player().position().distanceToSqr(last.getCenter())>tmpdist){
+                        if(firstadd){
+                            firstadd=false;
+                        }
+                        else{
+                            landingSpotscandist=landingSpotscandist+1;
+                            logDirect("No LandingSpot found, landingSpotscandist set to "+landingSpotscandist);
+                        }
+                    }
+                }
+                tmpdist=ctx.player().position().distanceToSqr(last.getCenter());
+                tmpft=this.behavior.remainingFireworkTicks;
             }
-
             if (last != null && ctx.player().position().distanceToSqr(last.getCenter()) < 1) {
                 if (Baritone.settings().notificationOnPathComplete.value && !reachedGoal) {
                     logNotification("Pathing complete", false);
@@ -175,6 +201,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         }
 
         if (this.state == State.LANDING) {
+            //logDirect("LANDING");
             final BetterBlockPos endPos = this.landingSpot != null ? this.landingSpot : behavior.pathManager.path.getLast();
             if (ctx.player().isFallFlying() && endPos != null) {
                 Vec3 from = ctx.player().position();
@@ -190,6 +217,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         }
 
         if (ctx.player().isFallFlying()) {
+            //logDirect("Flying");
             behavior.landingMode = this.state == State.LANDING;
             this.goal = null;
             baritone.getInputOverrideHandler().clearAllKeys();
@@ -474,9 +502,12 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
     private static boolean isInBounds(BlockPos pos) {
         return pos.getY() >= 0 && pos.getY() < 128;
     }
-
+    // 如果你想保留原本「是否允許降落在地獄要塞」的設定，可以這樣寫：
     private boolean isSafeBlock(Block block) {
-        return block == Blocks.NETHERRACK || block == Blocks.GRAVEL || (block == Blocks.NETHER_BRICKS && Baritone.settings().elytraAllowLandOnNetherFortress.value);
+        if (block == Blocks.NETHER_BRICKS) {
+            return Baritone.settings().elytraAllowLandOnNetherFortress.value;
+        }
+        return Baritone.settings().elytraSafeLandingBlocks.value.contains(block);
     }
 
     private boolean isSafeBlock(BlockPos pos) {
