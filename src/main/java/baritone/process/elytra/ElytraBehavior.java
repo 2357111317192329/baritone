@@ -85,7 +85,7 @@ public final class ElytraBehavior implements Helper {
     /**
      * Remaining cool-down ticks between firework usage
      */
-    private int remainingFireworkTicks;
+    public int remainingFireworkTicks;
 
     /**
      * Remaining cool-down ticks after the player's position and rotation are reset by the server

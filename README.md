@@ -125,6 +125,10 @@ BaritoneAPI.getProvider().getPrimaryBaritone().getCustomGoalProcess().setGoalAnd
 
 # FAQ
 
+## How to compile only fabric?
+
+gradlew :fabric:build
+
 ## Can I use Baritone as a library in my custom utility client?
 
 That's what it's for, sure! (As long as usage complies with the LGPL 3.0 License)

@@ -1510,6 +1510,11 @@ public final class Settings {
     public final Setting<Boolean> elytraAutoSwap = new Setting<>(true);
 
     /**
+     * Automatically swap a chestplate back onto the chest when elytra pathing finishes
+     */
+    public final Setting<Boolean> elytraReturnChestplate = new Setting<>(true);
+
+    /**
      * The minimum durability an elytra can have before being swapped
      */
     public final Setting<Integer> elytraMinimumDurability = new Setting<>(5);
@@ -1518,6 +1523,8 @@ public final class Settings {
      * The minimum fireworks before landing early for safety
      */
     public final Setting<Integer> elytraMinFireworksBeforeLanding = new Setting<>(5);
+    
+    public final Setting<Double> elytralandingspotdistance = new Setting<>(2.0);
 
     /**
      * Automatically land when elytra is almost out of durability, or almost out of fireworks
@@ -1533,7 +1540,25 @@ public final class Settings {
      * Maximum distance chunks can be before being culled from the nether pathfinder chunk cache
      */
     public final Setting<Integer> elytraCacheCullDistance = new Setting<>(5000);
-
+            // Elytra 安全降落方塊列表
+    public final Setting<List<Block>> elytraSafeLandingBlocks = new Setting<>(
+        new ArrayList<>(Arrays.asList(
+            Blocks.NETHERRACK,
+            Blocks.BLACKSTONE,
+            Blocks.BASALT,
+            Blocks.SOUL_SOIL,
+            Blocks.SOUL_SAND,
+            Blocks.NETHER_BRICKS,
+            Blocks.CRIMSON_NYLIUM,
+            Blocks.WARPED_NYLIUM,
+            Blocks.NETHER_WART_BLOCK,
+            Blocks.NETHER_GOLD_ORE,
+            Blocks.ANCIENT_DEBRIS,
+            Blocks.NETHER_QUARTZ_ORE,
+            Blocks.POLISHED_BLACKSTONE_BRICKS,
+            Blocks.OBSIDIAN
+        ))
+    );
     /**
      * Should elytra consider nether brick a valid landing block
      */

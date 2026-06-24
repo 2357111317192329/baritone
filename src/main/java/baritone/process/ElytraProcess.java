@@ -47,8 +47,10 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -70,6 +72,11 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
     private Goal goal;
     private ElytraBehavior behavior;
     private boolean predictingTerrain;
+    private double landingSpotscandist;
+    private double tmpdist;
+    private int tmpft;
+    private boolean firstadd;
+    private BetterBlockPos landingSpotScanPathEnd;
 
     @Override
     public void onLostControl() {
@@ -78,7 +85,53 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         this.landingSpot = null;
         this.reachedGoal = false;
         this.goal = null;
+        resetLandingSpotScanDistance();
+        this.landingSpotScanPathEnd = null;
         destroyBehaviorAsync();
+    }
+
+    private void resetLandingSpotScanDistance() {
+        this.landingSpotscandist = Baritone.settings().elytralandingspotdistance.value;
+        this.tmpdist = 1000000;
+        this.tmpft = 0;
+        this.firstadd = true;
+    }
+
+    private void restoreChestplateIfNeeded() {
+        if (!Baritone.settings().elytraReturnChestplate.value
+                || ctx.player() == null
+                || ctx.player().containerMenu != ctx.player().inventoryMenu
+                || ctx.player().getItemBySlot(EquipmentSlot.CHEST).getItem() != Items.ELYTRA) {
+            return;
+        }
+
+        int chestplateSlot = findChestplateSlot();
+        if (chestplateSlot == -1) {
+            return;
+        }
+
+        final int chestSlotId = 6;
+        final int inventorySlotId = chestplateSlot < 9 ? chestplateSlot + 36 : chestplateSlot;
+        ctx.playerController().windowClick(ctx.player().inventoryMenu.containerId, inventorySlotId, 0, ContainerInput.PICKUP, ctx.player());
+        ctx.playerController().windowClick(ctx.player().inventoryMenu.containerId, chestSlotId, 0, ContainerInput.PICKUP, ctx.player());
+        ctx.playerController().windowClick(ctx.player().inventoryMenu.containerId, inventorySlotId, 0, ContainerInput.PICKUP, ctx.player());
+    }
+
+    private int findChestplateSlot() {
+        NonNullList<ItemStack> inv = ctx.player().getInventory().getNonEquipmentItems();
+        for (int i = 0; i < inv.size(); i++) {
+            if (isChestplate(inv.get(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isChestplate(ItemStack stack) {
+        if (stack.isEmpty()) {
+            return false;
+        }
+        return BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath().endsWith("_chestplate");
     }
 
     private ElytraProcess(Baritone baritone) {
@@ -141,15 +194,38 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         }
         if (ctx.player().isFallFlying() && this.state != State.LANDING && (this.behavior.pathManager.isComplete() || safetyLanding)) {
             final BetterBlockPos last = this.behavior.pathManager.path.getLast();
-            if (last != null && (ctx.player().position().distanceToSqr(last.getCenter()) < (48 * 48) || safetyLanding) && (!goingToLandingSpot || (safetyLanding && this.landingSpot == null))) {
-                logDirect("Path complete, picking a nearby safe landing spot...");
-                BetterBlockPos landingSpot = findSafeLandingSpot(ctx.playerFeet());
-                // if this fails we will just keep orbiting the last node until we run out of rockets or the user intervenes
-                if (landingSpot != null) {
-                    this.pathTo0(landingSpot, true);
-                    this.landingSpot = landingSpot;
+            if (last != null && (!goingToLandingSpot || (safetyLanding && this.landingSpot == null))) {
+                if (!last.equals(this.landingSpotScanPathEnd)) {
+                    resetLandingSpotScanDistance();
+                    this.landingSpotScanPathEnd = last;
                 }
-                this.goingToLandingSpot = true;
+                if(ctx.player().position().distanceToSqr(last.getCenter()) < (landingSpotscandist * landingSpotscandist) || safetyLanding){
+                    logDirect("Path complete, picking a nearby safe landing spot...");
+                    BetterBlockPos landingSpot = findSafeLandingSpot(ctx.playerFeet());
+                    // if this fails we will just keep orbiting the last node until we run out of rockets or the user intervenes
+                    if (landingSpot != null) {
+                        this.pathTo0(landingSpot, true);
+                        this.landingSpot = landingSpot;
+                    }
+                    else{
+                        landingSpotscandist=landingSpotscandist+1;
+                        logDirect("No SafeLandingSpot, landingSpotscandist set to"+landingSpotscandist);
+                    }
+                    this.goingToLandingSpot = true;
+                }
+                else{
+                    if(this.behavior.remainingFireworkTicks>0 && tmpft==0 && ctx.player().position().distanceToSqr(last.getCenter())>tmpdist){
+                        if(firstadd){
+                            firstadd=false;
+                        }
+                        else{
+                            landingSpotscandist=landingSpotscandist+1;
+                            logDirect("No LandingSpot found, landingSpotscandist set to "+landingSpotscandist);
+                        }
+                    }
+                }
+                tmpdist=ctx.player().position().distanceToSqr(last.getCenter());
+                tmpft=this.behavior.remainingFireworkTicks;
             }
 
             if (last != null && ctx.player().position().distanceToSqr(last.getCenter()) < 1) {
@@ -158,6 +234,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
                 }
                 if (Baritone.settings().disconnectOnArrival.value && !reachedGoal) {
                     // don't be active when the user logs back in
+                    this.restoreChestplateIfNeeded();
                     this.onLostControl();
                     if (ctx.world() instanceof ClientLevel clientLevel) {
                         clientLevel.disconnect(Component.literal("[Baritone] Arrived at goal!"));
@@ -203,6 +280,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
             }
             logDirect("Done :)");
             baritone.getInputOverrideHandler().clearAllKeys();
+            this.restoreChestplateIfNeeded();
             this.onLostControl();
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
@@ -476,7 +554,10 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
     }
 
     private boolean isSafeBlock(Block block) {
-        return block == Blocks.NETHERRACK || block == Blocks.GRAVEL || (block == Blocks.NETHER_BRICKS && Baritone.settings().elytraAllowLandOnNetherFortress.value);
+        if (block == Blocks.NETHER_BRICKS) {
+            return Baritone.settings().elytraAllowLandOnNetherFortress.value;
+        }
+        return Baritone.settings().elytraSafeLandingBlocks.value.contains(block);
     }
 
     private boolean isSafeBlock(BlockPos pos) {
