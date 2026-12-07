@@ -26,6 +26,7 @@ import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.process.IFarmProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
+import baritone.api.selection.ISelection;
 import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.RayTraceUtils;
 import baritone.api.utils.Rotation;
@@ -220,11 +221,18 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
         if (locations == null) {
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
+        if (Baritone.settings().farmUsingSelection.value) {
+            ISelection selection = baritone.getSelectionManager().getLastSelection();
+            if (selection != null) {
+                locations.removeIf(pos -> !selection.aabb().contains(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5));
+            }
+        }
         List<BlockPos> toBreak = new ArrayList<>();
         List<BlockPos> openFarmland = new ArrayList<>();
         List<BlockPos> bonemealable = new ArrayList<>();
         List<BlockPos> openSoulsand = new ArrayList<>();
         List<BlockPos> openLog = new ArrayList<>();
+        boolean hasImmatureCrop = false;
         for (BlockPos pos : locations) {
             //check if the target block is out of range.
             if (range != 0 && pos.distSqr(center) > range * range) {
@@ -257,6 +265,12 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             if (readyForHarvest(ctx.world(), pos, state)) {
                 toBreak.add(pos);
                 continue;
+            }
+            for (Harvest harvest : Harvest.values()) {
+                if (harvest.block == state.getBlock()) {
+                    hasImmatureCrop = true;
+                    break;
+                }
             }
             if (state.getBlock() instanceof BonemealableBlock) {
                 BonemealableBlock ig = (BonemealableBlock) state.getBlock();
@@ -385,6 +399,9 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             }
         }
         if (goalz.isEmpty()) {
+            if (hasImmatureCrop && Baritone.settings().farmWaitForGrowth.value) {
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
             logDirect("Farm failed");
             if (Baritone.settings().notificationOnFarmFail.value) {
                 logNotification("Farm failed", true);
