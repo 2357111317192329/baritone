@@ -18,9 +18,8 @@
 package baritone.launch.mixins;
 
 import baritone.api.utils.accessor.IItemStack;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import org.spongepowered.asm.mixin.Final;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -32,29 +31,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class MixinItemStack implements IItemStack {
 
     @Shadow
-    @Final
-    private Item item;
-
-    @Shadow
-    private int itemDamage;
+    public abstract Item getItem();
 
     @Unique
     private int baritoneHash;
 
+    @Shadow
+    public abstract int getDamageValue();
+
     private void recalculateHash() {
-        baritoneHash = item == null ? -1 : item.hashCode() + itemDamage;
+        Item it = getItem();
+        baritoneHash = it == null ? -1 : it.hashCode() + getDamageValue();
     }
 
     @Inject(
-            method = "<init>*",
-            at = @At("RETURN")
-    )
-    private void onInit(CallbackInfo ci) {
-        recalculateHash();
-    }
-
-    @Inject(
-            method = "setItemDamage",
+            method = "setDamageValue",
             at = @At("TAIL")
     )
     private void onItemDamageSet(CallbackInfo ci) {
@@ -63,6 +54,9 @@ public abstract class MixinItemStack implements IItemStack {
 
     @Override
     public int getBaritoneHash() {
+        // cannot do this in an init mixin because silentlib likes creating new
+        // items in getDamageValue, which we call in recalculateHash
+        if (baritoneHash == 0) recalculateHash();
         return baritoneHash;
     }
 }
