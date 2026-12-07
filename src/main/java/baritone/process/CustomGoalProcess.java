@@ -23,6 +23,9 @@ import baritone.api.process.ICustomGoalProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
 import baritone.utils.BaritoneProcessHelper;
+import net.minecraft.ChatFormatting;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.network.chat.Component;
 
 /**
  * As set by ExampleBaritoneControl or something idk
@@ -35,6 +38,11 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
      * The current goal
      */
     private Goal goal;
+
+    /**
+     * The most recent goal. Not invalidated upon {@link #onLostControl()}
+     */
+    private Goal mostRecentGoal;
 
     /**
      * The current process state.
@@ -50,6 +58,14 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
     @Override
     public void setGoal(Goal goal) {
         this.goal = goal;
+        this.mostRecentGoal = goal;
+        if (baritone.getElytraProcess().isActive()) {
+            try {
+                baritone.getElytraProcess().pathTo(goal);
+            } catch (IllegalArgumentException e) {
+                logDirect("Failed to update elytra goal because: " + e.getMessage(), ChatFormatting.RED);
+            }
+        }
         if (this.state == State.NONE) {
             this.state = State.GOAL_SET;
         }
@@ -66,6 +82,11 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
     @Override
     public Goal getGoal() {
         return this.goal;
+    }
+
+    @Override
+    public Goal mostRecentGoal() {
+        return this.mostRecentGoal;
     }
 
     @Override
@@ -91,7 +112,9 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                 if (this.goal == null || (this.goal.isInGoal(ctx.playerFeet()) && this.goal.isInGoal(baritone.getPathingBehavior().pathStart()))) {
                     onLostControl(); // we're there xd
                     if (Baritone.settings().disconnectOnArrival.value) {
-                        ctx.world().sendQuittingDisconnectingPacket();
+                        if (ctx.world() instanceof ClientLevel clientLevel) {
+                            clientLevel.disconnect(Component.literal("[Baritone] Arrived at goal!"));
+                        }
                     }
                     if (Baritone.settings().notificationOnPathComplete.value) {
                         logNotification("Pathing complete", false);
@@ -100,7 +123,7 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                 }
                 return new PathingCommand(this.goal, PathingCommandType.SET_GOAL_AND_PATH);
             default:
-                throw new IllegalStateException();
+                throw new IllegalStateException("Unexpected state " + this.state);
         }
     }
 

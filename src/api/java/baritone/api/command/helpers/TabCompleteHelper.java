@@ -23,7 +23,7 @@ import baritone.api.command.argument.IArgConsumer;
 import baritone.api.command.manager.ICommandManager;
 import baritone.api.event.events.TabCompleteEvent;
 import baritone.api.utils.SettingsUtil;
-import net.minecraft.util.ResourceLocation;
+import net.minecraft.resources.Identifier;
 
 import java.util.Comparator;
 import java.util.List;
@@ -207,13 +207,32 @@ public class TabCompleteHelper {
     /**
      * Filter out any element that doesn't start with {@code prefix} and return this object for chaining
      * <p>
-     * Assumes every element in this {@link TabCompleteHelper} is a {@link ResourceLocation}
+     * Assumes every element in this {@link TabCompleteHelper} is a fully qualified {@link Identifier}.
+     * Unqualified prefixes match either the namespace or the path, across all supplied candidates.
+     * Explicit namespaces restrict the results to that namespace. Returned ids remain fully qualified.
      *
      * @param prefix The prefix to filter for
      * @return This {@link TabCompleteHelper}
      */
     public TabCompleteHelper filterPrefixNamespaced(String prefix) {
-        return filterPrefix(new ResourceLocation(prefix).toString());
+        Identifier loc = Identifier.tryParse(prefix);
+        if (loc == null) {
+            stream = Stream.empty();
+            return this;
+        }
+        if (prefix.indexOf(':') >= 0) {
+            return filterPrefix(loc.toString());
+        }
+
+        // Identifier parsing defaults an unqualified prefix to "minecraft:".
+        // That is appropriate for execution, but hides modded candidates while completing.
+        String search = prefix.toLowerCase(Locale.US);
+        return filter(id -> {
+            String candidate = id.toLowerCase(Locale.US);
+            int separator = candidate.indexOf(':');
+            return candidate.startsWith(search)
+                    || (separator >= 0 && candidate.substring(separator + 1).startsWith(search));
+        });
     }
 
     /**
@@ -253,7 +272,7 @@ public class TabCompleteHelper {
     public TabCompleteHelper addSettings() {
         return append(
                 BaritoneAPI.getSettings().allSettings.stream()
-                        .filter(s -> !SettingsUtil.javaOnlySetting(s))
+                        .filter(s -> !s.isJavaOnly())
                         .map(Settings.Setting::getName)
                         .sorted(String.CASE_INSENSITIVE_ORDER)
         );

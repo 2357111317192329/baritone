@@ -23,11 +23,18 @@ import baritone.api.IBaritone;
 import baritone.api.cache.ICachedWorld;
 import baritone.api.cache.IWorldData;
 import baritone.api.utils.Helper;
+import com.google.common.cache.CacheBuilder;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.ChunkPos;
-import net.minecraft.world.chunk.Chunk;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import it.unimi.dsi.fastutil.longs.LongSets;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.dimension.DimensionType;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -35,7 +42,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /**
@@ -55,6 +61,16 @@ public final class CachedWorld implements ICachedWorld, Helper {
     private Long2ObjectMap<CachedRegion> cachedRegions = new Long2ObjectOpenHashMap<>();
 
     /**
+     * Held while a region is read from disk, so two threads don't load the same one. Not the lock on this.
+     */
+    private final Object diskLock = new Object();
+
+    /**
+     * Regions with a background load already on the way, see tryLoadFromDiskAsync
+     */
+    private final LongSet pendingLoads = LongSets.synchronize(new LongOpenHashSet());
+
+    /**
      * The directory that the cached region files are saved to
      */
     private final String directory;
@@ -69,11 +85,13 @@ public final class CachedWorld implements ICachedWorld, Helper {
      * All chunk positions pending packing. This map will be updated in-place if a new update to the chunk occurs
      * while waiting in the queue for the packer thread to get to it.
      */
-    private final Map<ChunkPos, Chunk> toPackMap = new ConcurrentHashMap<>();
+    private final Map<ChunkPos, LevelChunk> toPackMap = CacheBuilder.newBuilder().softValues().<ChunkPos, LevelChunk>build().asMap();
 
-    private final int dimension;
+    private final DimensionType dimension;
 
-    CachedWorld(Path directory, int dimension) {
+    private final ResourceKey<Level> dimensionId;
+
+    CachedWorld(Path directory, DimensionType dimension, ResourceKey<Level> dimensionId) {
         if (!Files.exists(directory)) {
             try {
                 Files.createDirectories(directory);
@@ -82,6 +100,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
         }
         this.directory = directory.toString();
         this.dimension = dimension;
+        this.dimensionId = dimensionId;
         System.out.println("Cached world directory: " + directory);
         Baritone.getExecutor().execute(new PackerThread());
         Baritone.getExecutor().execute(() -> {
@@ -101,7 +120,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
     }
 
     @Override
-    public final void queueForPacking(Chunk chunk) {
+    public final void queueForPacking(LevelChunk chunk) {
         if (toPackMap.put(chunk.getPos(), chunk) == null) {
             toPackQueue.add(chunk.getPos());
         }
@@ -191,13 +210,12 @@ public final class CachedWorld implements ICachedWorld, Helper {
             if (region == null) {
                 continue;
             }
-            int distX = ((region.getX() << 9) + 256) - pruneCenter.getX();
-            int distZ = ((region.getZ() << 9) + 256) - pruneCenter.getZ();
+            // doubles, not ints: past ~46k blocks away distX * distX overflowed, so far away regions could stay in ram forever
+            double distX = ((region.getX() << 9) + 256) - pruneCenter.getX();
+            double distZ = ((region.getZ() << 9) + 256) - pruneCenter.getZ();
             double dist = Math.sqrt(distX * distX + distZ * distZ);
             if (dist > 1024) {
-                if (!Baritone.settings().censorCoordinates.value) {
-                    logDebug("Deleting cached region " + region.getX() + "," + region.getZ() + " from ram");
-                }
+                logDebug("Deleting cached region from ram");
                 cachedRegions.remove(getRegionID(region.getX(), region.getZ()));
             }
         }
@@ -261,16 +279,46 @@ public final class CachedWorld implements ICachedWorld, Helper {
      * @param regionZ The region Z coordinate
      * @return The region located at the specified coordinates
      */
-    private synchronized CachedRegion getOrCreateRegion(int regionX, int regionZ) {
-        return cachedRegions.computeIfAbsent(getRegionID(regionX, regionZ), id -> {
-            CachedRegion newRegion = new CachedRegion(regionX, regionZ, dimension);
+    private CachedRegion getOrCreateRegion(int regionX, int regionZ) {
+        CachedRegion region = getRegion(regionX, regionZ);
+        if (region != null) {
+            return region;
+        }
+        // this used to load the file while holding the lock on the whole world, so the pathing thread asking
+        // isLoaded / getRegion for any region at all sat there until the gzip was done. same for the main thread
+        // in ExploreProcess. now the disk gets its own lock and the world lock is only held for the put
+        synchronized (diskLock) {
+            region = getRegion(regionX, regionZ); // somebody else could have loaded it while we waited
+            if (region != null) {
+                return region;
+            }
+            CachedRegion newRegion = new CachedRegion(regionX, regionZ, dimension, dimensionId);
             newRegion.load(this.directory);
+            synchronized (this) {
+                cachedRegions.put(getRegionID(regionX, regionZ), newRegion);
+            }
             return newRegion;
-        });
+        }
     }
 
     public void tryLoadFromDisk(int regionX, int regionZ) {
         getOrCreateRegion(regionX, regionZ);
+    }
+
+    // ExploreProcess asks about every chunk it's considering every tick, and each one in a region that isn't loaded
+    // yet used to get its own executor task (and its own thread, the executor doesn't queue). one per region is plenty
+    public void tryLoadFromDiskAsync(int regionX, int regionZ) {
+        long id = getRegionID(regionX, regionZ);
+        if (!pendingLoads.add(id)) {
+            return;
+        }
+        Baritone.getExecutor().execute(() -> {
+            try {
+                getOrCreateRegion(regionX, regionZ);
+            } finally {
+                pendingLoads.remove(id);
+            }
+        });
     }
 
     /**
@@ -306,7 +354,15 @@ public final class CachedWorld implements ICachedWorld, Helper {
             while (true) {
                 try {
                     ChunkPos pos = toPackQueue.take();
-                    Chunk chunk = toPackMap.remove(pos);
+                    LevelChunk chunk = toPackMap.remove(pos);
+                    if (chunk == null) {
+                        // toPackMap has soft values, so the chunk can be collected while it waits in the queue
+                        // and then queueForPacking queues its position a second time
+                        continue;
+                    }
+                    if (toPackQueue.size() > Baritone.settings().chunkPackerQueueMaxSize.value) {
+                        continue;
+                    }
                     CachedChunk cached = ChunkPacker.pack(chunk);
                     CachedWorld.this.updateCachedChunk(cached);
                     //System.out.println("Processed chunk at " + chunk.x + "," + chunk.z);

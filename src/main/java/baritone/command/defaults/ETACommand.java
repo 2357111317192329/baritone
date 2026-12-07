@@ -18,19 +18,23 @@
 package baritone.command.defaults;
 
 import baritone.api.IBaritone;
-import baritone.api.pathing.calc.IPathingControlManager;
-import baritone.api.process.IBaritoneProcess;
 import baritone.api.behavior.IPathingBehavior;
 import baritone.api.command.Command;
+import baritone.api.command.argument.IArgConsumer;
 import baritone.api.command.exception.CommandException;
 import baritone.api.command.exception.CommandInvalidStateException;
-import baritone.api.command.argument.IArgConsumer;
+import baritone.api.pathing.calc.IPathingControlManager;
+import baritone.api.process.IBaritoneProcess;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
 
 public class ETACommand extends Command {
+
+    // we just assume tps is 20, it isn't worth the effort that is needed to calculate it exactly
+    private static final String[] UNITS = {"seconds", "minutes", "hours", "days", "weeks"};
+    private static final int[] TICKS_PER_UNIT = {20, 1200, 72000, 1728000, 12096000};
 
     public ETACommand(IBaritone baritone) {
         super(baritone, "eta");
@@ -45,12 +49,33 @@ public class ETACommand extends Command {
             throw new CommandInvalidStateException("No process in control");
         }
         IPathingBehavior pathingBehavior = baritone.getPathingBehavior();
+
+        double ticksRemainingInSegment = pathingBehavior.ticksRemainingInSegment().orElse(Double.NaN);
+        double ticksRemainingInGoal = pathingBehavior.estimatedTicksToGoal().orElse(Double.NaN);
+
         logDirect(String.format(
-                "Next segment: %.2f\n" +
-                "Goal: %.2f",
-                pathingBehavior.ticksRemainingInSegment().orElse(-1.0),
-                pathingBehavior.estimatedTicksToGoal().orElse(-1.0)
+                "Next segment: %s\n" +
+                "        Goal: %s",
+                formatTime(ticksRemainingInSegment),
+                formatTime(ticksRemainingInGoal)
         ));
+
+        if (Double.isFinite(ticksRemainingInGoal) && ticksRemainingInGoal >= 24192000) {
+            logDirect("Please don't do this to me.");
+        }
+    }
+
+    private static String formatTime(double ticks) {
+        if (!Double.isFinite(ticks)) {
+            return "" + ticks; // NaN, +Infinity and -Infinity don't need units
+        }
+        for (int i = UNITS.length - 1; i >= 0; i--) {
+            int value = (int) ticks / TICKS_PER_UNIT[i];
+            if (value >= 2) {
+                return String.format("%s %s (%.0f ticks)", value, UNITS[i], ticks);
+            }
+        }
+        return String.format("%.0f ticks", ticks);
     }
 
     @Override
