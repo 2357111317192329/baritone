@@ -338,14 +338,15 @@ public final class BlockOptionalMeta {
                 baseLayeredRegistry.getAccessForLoading(RegistryLayer.WORLDGEN),
                 pendingTags
             );
+            RegistryAccess.Frozen worldgenRegistries = RegistryDataLoader.load(
+                closeableResourceManager,
+                worldGenRegistryLookupList,
+                RegistryDataLoader.WORLDGEN_REGISTRIES,
+                ForkJoinPool.commonPool()
+            ).join();
             LayeredRegistryAccess<RegistryLayer> layeredRegistryAccess = baseLayeredRegistry.replaceFrom(
                 RegistryLayer.WORLDGEN,
-                RegistryDataLoader.load(
-                    closeableResourceManager,
-                    worldGenRegistryLookupList,
-                    RegistryDataLoader.WORLDGEN_REGISTRIES,
-                    ForkJoinPool.commonPool()
-                ).join()
+                worldgenRegistries
             );
             return ReloadableServerRegistries.reload(
                 layeredRegistryAccess,
