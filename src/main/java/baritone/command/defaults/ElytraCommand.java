@@ -25,7 +25,6 @@ import baritone.api.command.exception.CommandException;
 import baritone.api.command.exception.CommandInvalidStateException;
 import baritone.api.command.helpers.TabCompleteHelper;
 import baritone.api.pathing.goals.Goal;
-import baritone.api.process.ICustomGoalProcess;
 import baritone.api.process.IElytraProcess;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.multiplayer.ServerData;
@@ -49,35 +48,16 @@ public class ElytraCommand extends Command {
 
     @Override
     public void execute(String label, IArgConsumer args) throws CommandException {
-        final ICustomGoalProcess customGoalProcess = baritone.getCustomGoalProcess();
         final IElytraProcess elytra = baritone.getElytraProcess();
         if (args.hasExactlyOne() && args.peekString().equals("supported")) {
             logDirect(elytra.isLoaded() ? "yes" : unsupportedSystemMessage());
             return;
         }
-        if (!elytra.isLoaded()) {
-            throw new CommandInvalidStateException(unsupportedSystemMessage());
-        }
-
         if (!args.hasAny()) {
-            if (Baritone.settings().elytraTermsAccepted.value) {
-                if (detectOn2b2t()) {
-                    warn2b2t();
-                }
-            } else {
-                gatekeep();
-            }
-            Goal iGoal = customGoalProcess.mostRecentGoal();
-            if (iGoal == null) {
-                throw new CommandInvalidStateException("No goal has been set");
-            }
-            try {
-                elytra.pathTo(iGoal);
-            } catch (IllegalArgumentException ex) {
-                throw new CommandInvalidStateException(ex.getMessage());
-            }
+            start(baritone.getCustomGoalProcess().mostRecentGoal());
             return;
         }
+        requireLoaded(elytra);
 
         final String action = args.getString();
         switch (action) {
@@ -98,6 +78,30 @@ public class ElytraCommand extends Command {
             default: {
                 throw new CommandInvalidStateException("Invalid action");
             }
+        }
+    }
+
+    void start(Goal goal) throws CommandInvalidStateException {
+        IElytraProcess elytra = baritone.getElytraProcess();
+        requireLoaded(elytra);
+        if (!Baritone.settings().elytraTermsAccepted.value) {
+            gatekeep();
+        } else if (detectOn2b2t()) {
+            warn2b2t();
+        }
+        if (goal == null) {
+            throw new CommandInvalidStateException("No goal has been set");
+        }
+        try {
+            elytra.pathTo(goal);
+        } catch (IllegalArgumentException ex) {
+            throw new CommandInvalidStateException(ex.getMessage());
+        }
+    }
+
+    private static void requireLoaded(IElytraProcess elytra) throws CommandInvalidStateException {
+        if (!elytra.isLoaded()) {
+            throw new CommandInvalidStateException(unsupportedSystemMessage());
         }
     }
 
