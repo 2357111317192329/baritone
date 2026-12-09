@@ -29,7 +29,6 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 
 public class BuildLimitPathFinder implements IElytraPathFinder {
     final int flightLevel;
@@ -239,11 +238,7 @@ public class BuildLimitPathFinder implements IElytraPathFinder {
                     return CompletableFuture.completedFuture(new UnpackedSegment(directPath.getA().stream(), directPath.getB()));
                 }
 
-                return CompletableFuture.supplyAsync(() -> {
-                    var np = blockingPathFind(path.get(path.size() - 1), dst);
-                    path.addAll(np.collect());
-                    return new UnpackedSegment(path.stream(), np.isFinished());
-                });
+                return netherCtx.pathFindAsync(path.getLast(), dst).thenApply(segment -> segment.prepend(path.stream()));
             }
 
 
@@ -272,28 +267,7 @@ public class BuildLimitPathFinder implements IElytraPathFinder {
      * @return a CompletableFuture containing an UnpackedSegment with isFinished always false
      */
     private CompletableFuture<UnpackedSegment> incompletePathfind(BlockPos src, BlockPos dst) {
-        return CompletableFuture.supplyAsync(() -> {
-            UnpackedSegment packed = blockingPathFind(src, dst);
-            return new UnpackedSegment(
-                    packed.collect().stream(),
-                    false
-            );
-        });
-    }
-
-    private UnpackedSegment blockingPathFind(BlockPos src, BlockPos dst) {
-        try {
-            return netherCtx.pathFindAsync(src, dst).get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
-        } catch (ExecutionException e) {
-            final Throwable cause = e.getCause();
-            if (cause instanceof PathCalculationException) {
-                throw (PathCalculationException) cause;
-            }
-            throw new RuntimeException(e);
-        }
+        return netherCtx.pathFindAsync(src, dst).thenApply(segment -> new UnpackedSegment(segment.collect().stream(), false));
     }
 
 }

@@ -55,6 +55,8 @@ public class BlockStateInterface {
 
     private final boolean useTheRealWorld;
 
+    public final boolean assumeWalkOnWater;
+
     // world.dimensionType() goes through a Holder and we were calling it twice per block. per block!
     public final int minY;
     public final int maxY;
@@ -85,6 +87,7 @@ public class BlockStateInterface {
             this.provider = (ClientChunkCache) world.getChunkSource();
         }
         this.useTheRealWorld = !Baritone.settings().pathThroughCachedOnly.value;
+        this.assumeWalkOnWater = Baritone.settings().assumeWalkOnWater.value;
         if (!ctx.minecraft().isSameThread()) {
             throw new IllegalStateException("BlockStateInterface must be constructed on the main thread");
         }
@@ -126,6 +129,7 @@ public class BlockStateInterface {
         this.worldData = null;
         this.provider = null;
         this.useTheRealWorld = true;
+        this.assumeWalkOnWater = Baritone.settings().assumeWalkOnWater.value;
         this.minY = minY;
         this.height = height;
         this.maxY = minY + height - 1;

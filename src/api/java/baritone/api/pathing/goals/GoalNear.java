@@ -26,24 +26,31 @@ import net.minecraft.core.BlockPos;
 
 public class GoalNear implements Goal, IGoalRenderPos {
 
+    private static final int MAX_ETA_RADIUS = 64;
+
     private final int x;
     private final int y;
     private final int z;
-    private final int rangeSq;
+    private final long radius;
+    private final long rangeSq;
 
     public GoalNear(BlockPos pos, int range) {
         this.x = pos.getX();
         this.y = pos.getY();
         this.z = pos.getZ();
-        this.rangeSq = range * range;
+        this.radius = Math.abs((long) range);
+        this.rangeSq = radius * radius;
     }
 
     @Override
     public boolean isInGoal(int x, int y, int z) {
-        int xDiff = x - this.x;
-        int yDiff = y - this.y;
-        int zDiff = z - this.z;
-        return xDiff * xDiff + yDiff * yDiff + zDiff * zDiff <= rangeSq;
+        long xDiff = (long) x - this.x;
+        long yDiff = (long) y - this.y;
+        long zDiff = (long) z - this.z;
+        if (Math.abs(xDiff) > radius || Math.abs(yDiff) > radius || Math.abs(zDiff) > radius) {
+            return false;
+        }
+        return zDiff * zDiff <= rangeSq - xDiff * xDiff - yDiff * yDiff;
     }
 
     @Override
@@ -56,7 +63,11 @@ public class GoalNear implements Goal, IGoalRenderPos {
 
     @Override
     public double heuristic() {// TODO less hacky solution
-        int range = (int) Math.ceil(Math.sqrt(rangeSq));
+        // The ETA estimate below enumerates a cube. Large goals still work for pathing.
+        if (radius > MAX_ETA_RADIUS) {
+            return Double.NaN;
+        }
+        int range = (int) radius;
         DoubleOpenHashSet maybeAlwaysInside = new DoubleOpenHashSet(); // see pull request #1978
         double minOutside = Double.POSITIVE_INFINITY;
         for (int dx = -range; dx <= range; dx++) {
@@ -105,7 +116,7 @@ public class GoalNear implements Goal, IGoalRenderPos {
 
     @Override
     public int hashCode() {
-        return (int) BetterBlockPos.longHash(x, y, z) + rangeSq;
+        return (int) BetterBlockPos.longHash(x, y, z) + Long.hashCode(rangeSq);
     }
 
     @Override

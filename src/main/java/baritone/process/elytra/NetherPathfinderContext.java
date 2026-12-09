@@ -39,10 +39,11 @@ import net.minecraft.world.phys.Vec3;
 
 import java.lang.ref.SoftReference;
 import java.nio.file.Path;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -67,10 +68,11 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
     // Visible for access in BlockStateOctreeInterface
     final NetherPathfinder context;
     private final long seed;
-    // write locked operations
+    // Serializes searches with chunk packing so a search can see the chunks just queued for it.
     private final ExecutorService writeExecutor = Executors.newSingleThreadExecutor();
-    // operations that don't make changes to the chunk cache. could use multiple threads but i'm not sure if it would cause problems.
-    private final ExecutorService readExecutor = Executors.newSingleThreadExecutor();
+    private volatile boolean closed;
+    private long searchGeneration;
+    private boolean searchRunning;
     private final ResourceKey<Level> dimension;
     final int minY;
     private final BlockStateOctreeInterface boi;
@@ -95,70 +97,89 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
     }
 
     public void queueCacheCulling(int chunkX, int chunkZ, int maxDistanceBlocks) {
-        this.writeExecutor.execute(() -> {
-            writeLock.lock();
-            try {
-                this.boi.chunk = null;
-                this.context.cullFarChunks(chunkX, chunkZ, maxDistanceBlocks);
-            } finally {
-                writeLock.unlock();
-            }
+        queueWrite(() -> {
+            this.boi.clear();
+            this.context.cullFarChunks(chunkX, chunkZ, maxDistanceBlocks);
         });
     }
 
     public void queueForPacking(final LevelChunk chunkIn) {
         final SoftReference<LevelChunk> ref = new SoftReference<>(chunkIn);
-        this.writeExecutor.execute(() -> {
+        queueWrite(() -> {
             // TODO: Prioritize packing recent chunks and/or ones that the path goes through,
             //       and prune the oldest chunks per chunkPackerQueueMaxSize
             final LevelChunk chunk = ref.get();
             if (chunk != null) {
-                writeLock.lock();
-                try {
-                    // we might replace this chunk
-                    this.boi.chunk = null;
-                    final Chunk packed = this.context.allocateAndInsertChunk(chunk.getPos().x(), chunk.getPos().z());
-                    writeChunkData(chunk, packed);
-                } finally {
-                    writeLock.unlock();
-                }
+                // we might replace this chunk
+                this.boi.clear();
+                final Chunk packed = this.context.allocateAndInsertChunk(chunk.getPos().x(), chunk.getPos().z());
+                writeChunkData(chunk, packed);
             }
         });
     }
 
     public void queueBlockUpdate(BlockChangeEvent event) {
-        this.writeExecutor.execute(() -> {
+        queueWrite(() -> {
             ChunkPos chunkPos = event.getChunkPos();
-            // not inserting or deleting from the cache hashmap but it would still be bad for this function to race with itself
-            writeLock.lock();
-            try {
-                final Chunk chunk = this.context.getChunk(chunkPos.x(), chunkPos.z());
-                if (chunk == null) return; // this shouldn't ever happen
-                event.getBlocks().forEach(pair -> {
-                    BlockPos pos = pair.first().below(minY);
-                    if (pos.getY() < 0 || pos.getY() >= 384) return;
-                    boolean isSolid = !pair.second().isAir();
-                    chunk.setBlock(pos.getX() & 15, pos.getY(), pos.getZ() & 15, isSolid);
-                });
-            } finally {
-                writeLock.unlock();
-            }
+            final Chunk chunk = this.context.getChunk(chunkPos.x(), chunkPos.z());
+            if (chunk == null) return;
+            event.getBlocks().forEach(pair -> {
+                BlockPos pos = pair.first().below(minY);
+                if (pos.getY() < 0 || pos.getY() >= Chunk.HEIGHT) return;
+                boolean isSolid = !pair.second().isAir();
+                chunk.setBlock(pos.getX() & 15, pos.getY(), pos.getZ() & 15, isSolid);
+            });
         });
     }
 
-    public CompletableFuture<UnpackedSegment> pathFindAsync(final BlockPos src, final BlockPos dst) {
+    private void queueWrite(Runnable task) {
+        if (this.closed) {
+            return;
+        }
+        try {
+            this.writeExecutor.execute(() -> {
+                if (this.closed) {
+                    return;
+                }
+                writeLock.lock();
+                try {
+                    if (!this.closed) {
+                        task.run();
+                    }
+                } finally {
+                    writeLock.unlock();
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            if (!this.closed) {
+                throw e;
+            }
+        }
+    }
+
+    public synchronized CompletableFuture<UnpackedSegment> pathFindAsync(final BlockPos src, final BlockPos dst) {
+        if (this.closed) {
+            return CompletableFuture.failedFuture(new CancellationException());
+        }
         final BlockPos adjustedSrc = src.below(minY);
         final BlockPos adjustedDst = dst.below(minY);
         boolean generate = Baritone.settings().elytraPredictTerrain.value && this.dimension == Level.NETHER;
+        boolean allowTight = Baritone.settings().elytraAllowTightSpaces.value;
         Lock l = generate ? writeLock : readLock;
-        ExecutorService exec = generate ? writeExecutor : readExecutor;
+        final long generation = this.searchGeneration;
         return CompletableFuture.supplyAsync(() -> {
             l.lock();
             try {
+                synchronized (this) {
+                    if (generation != this.searchGeneration) {
+                        throw new CancellationException();
+                    }
+                    this.searchRunning = true;
+                }
                 final PathSegment segment = this.context.pathFind(
                         adjustedSrc.getX(), adjustedSrc.getY(), adjustedSrc.getZ(),
                         adjustedDst.getX(), adjustedDst.getY(), adjustedDst.getZ(),
-                        !Baritone.settings().elytraAllowTightSpaces.value, // atleastX4
+                        !allowTight, // atleastX4
                         false, // refine
                         10000, // timeoutMs
                         !generate, // useAirIfChunkNotLoaded
@@ -171,9 +192,13 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
 
                 return new UnpackedSegment(UnpackedSegment.from(segment).collect().stream().map(pos -> pos.above(minY)), segment.finished);
             } finally {
+                synchronized (this) {
+                    this.searchRunning = false;
+                    this.context.clearCancelled();
+                }
                 l.unlock();
             }
-        }, exec);
+        }, writeExecutor);
     }
 
     /**
@@ -274,32 +299,23 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
         return !this.boi.get0(x, y, z);
     }
 
-    public void cancel() {
-        this.context.cancel();
+    synchronized void cancelSearches() {
+        this.searchGeneration++;
+        if (this.searchRunning) {
+            this.context.cancel();
+        }
     }
 
-    public void destroy() {
-        this.cancel();
-        // Ignore anything that was queued up, just shutdown the executor
-        this.readExecutor.shutdownNow();
-        this.writeExecutor.shutdownNow();
-
-        try {
-            while (!this.readExecutor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)) {}
-            while (!this.writeExecutor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)) {}
-        } catch (InterruptedException e) {
-            e.printStackTrace();
-        }
-
-        this.context.close();
+    public synchronized void destroy() {
+        this.closed = true;
+        this.cancelSearches();
+        // Queued searches complete as cancelled; queued writes skip their work. The Java cache has
+        // no native handles or writers on disk and can be collected once running tasks let go of it.
+        this.writeExecutor.shutdown();
     }
 
     public long getSeed() {
         return this.seed;
-    }
-
-    public void acquireReadLock() {
-        this.readLock.lock();
     }
 
     public boolean tryAcquireReadLock() {

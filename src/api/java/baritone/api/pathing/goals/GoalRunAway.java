@@ -32,9 +32,11 @@ import java.util.Objects;
  */
 public class GoalRunAway implements Goal {
 
+    private static final int MAX_ETA_SPAN = 128;
+
     private final BlockPos[] from;
 
-    private final int distanceSq;
+    private final double distanceSq;
 
     private final Integer maintainY;
 
@@ -47,7 +49,7 @@ public class GoalRunAway implements Goal {
             throw new IllegalArgumentException("Positions to run away from must not be empty");
         }
         this.from = from;
-        this.distanceSq = (int) (distance * distance);
+        this.distanceSq = distance * distance;
         this.maintainY = maintainY;
     }
 
@@ -57,9 +59,9 @@ public class GoalRunAway implements Goal {
             return false;
         }
         for (BlockPos p : from) {
-            int diffX = x - p.getX();
-            int diffZ = z - p.getZ();
-            int distSq = diffX * diffX + diffZ * diffZ;
+            double diffX = (double) x - p.getX();
+            double diffZ = (double) z - p.getZ();
+            double distSq = diffX * diffX + diffZ * diffZ;
             if (distSq < distanceSq) {
                 return false;
             }
@@ -85,13 +87,17 @@ public class GoalRunAway implements Goal {
 
     @Override
     public double heuristic() {// TODO less hacky solution
-        int distance = (int) Math.ceil(Math.sqrt(distanceSq));
-        int minX = Integer.MAX_VALUE;
-        int minY = Integer.MAX_VALUE;
-        int minZ = Integer.MAX_VALUE;
-        int maxX = Integer.MIN_VALUE;
-        int maxY = Integer.MIN_VALUE;
-        int maxZ = Integer.MIN_VALUE;
+        double radius = Math.ceil(Math.sqrt(distanceSq));
+        if (!(radius <= MAX_ETA_SPAN / 2)) {
+            return Double.NaN;
+        }
+        long distance = (long) radius;
+        long minX = Integer.MAX_VALUE;
+        long minY = Integer.MAX_VALUE;
+        long minZ = Integer.MAX_VALUE;
+        long maxX = Integer.MIN_VALUE;
+        long maxY = Integer.MIN_VALUE;
+        long maxZ = Integer.MIN_VALUE;
         for (BlockPos p : from) {
             minX = Math.min(minX, p.getX() - distance);
             minY = Math.min(minY, p.getY() - distance);
@@ -100,11 +106,17 @@ public class GoalRunAway implements Goal {
             maxY = Math.max(maxY, p.getY() + distance);
             maxZ = Math.max(maxZ, p.getZ() + distance);
         }
+        // A wide gap between origins can make even a small radius too expensive for ETA.
+        if (maxX - minX > MAX_ETA_SPAN || maxY - minY > MAX_ETA_SPAN || maxZ - minZ > MAX_ETA_SPAN
+                || Math.min(Math.min(minX, minY), minZ) < Integer.MIN_VALUE
+                || Math.max(Math.max(maxX, maxY), maxZ) >= Integer.MAX_VALUE) {
+            return Double.NaN;
+        }
         DoubleOpenHashSet maybeAlwaysInside = new DoubleOpenHashSet(); // see pull request #1978
         double minOutside = Double.POSITIVE_INFINITY;
-        for (int x = minX; x <= maxX; x++) {
-            for (int y = minY; y <= maxY; y++) {
-                for (int z = minZ; z <= maxZ; z++) {
+        for (int x = (int) minX; x <= maxX; x++) {
+            for (int y = (int) minY; y <= maxY; y++) {
+                for (int z = (int) minZ; z <= maxZ; z++) {
                     double h = heuristic(x, y, z);
                     if (h < minOutside && isInGoal(x, y, z)) {
                         maybeAlwaysInside.add(h);
@@ -143,7 +155,7 @@ public class GoalRunAway implements Goal {
     @Override
     public int hashCode() {
         int hash = Arrays.hashCode(from);
-        hash = hash * 1196803141 + distanceSq;
+        hash = hash * 1196803141 + Double.hashCode(distanceSq);
         if (maintainY != null) {
             hash = hash * -2053788840 + maintainY;
         }

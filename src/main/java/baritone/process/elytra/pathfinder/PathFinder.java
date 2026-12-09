@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ForkJoinTask;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A* over cubes of the chunk octrees, as the native PathFinder.cpp had it. A node is a cube of 2
@@ -260,21 +261,21 @@ final class PathFinder {
         s.bestSoFar = startNode;
         s.bestHeuristicSoFar = startNode.estimatedCostToGoal;
 
-        final long startTime = System.currentTimeMillis();
-        final long primaryTimeoutTime = startTime + 500L;
-        final long timeout = timeoutMs != 0 ? timeoutMs : 30_000L;
-        final long failureTimeout = startTime + timeout;
-        long timeDoingIO = 0; // milliseconds spent reading region files, which the timeouts do not count
+        final long primaryTimeout = TimeUnit.MILLISECONDS.toNanos(500);
+        final long failureTimeout = TimeUnit.MILLISECONDS.toNanos(timeoutMs != 0 ? timeoutMs : 30_000);
+        final long startTime = System.nanoTime();
+        long timeDoingIO = 0; // nanoseconds spent reading region files, which the timeouts do not count
 
         int numNodes = 0;
         int fakeChunkVisits = 0; // if this gets too high we return
         while (!s.openSet.isEmpty()) {
             if ((numNodes & 63) == 0) { // only look at the clock once every 64 nodes
-                final long now = System.currentTimeMillis() - timeDoingIO;
-                if (now >= failureTimeout || (!s.failing && now >= primaryTimeoutTime)) {
-                    break;
-                } else if (ctx.isCancelled()) {
+                if (ctx.isCancelled()) {
                     return null;
+                }
+                final long elapsed = System.nanoTime() - startTime - timeDoingIO;
+                if (elapsed >= failureTimeout || (!s.failing && elapsed >= primaryTimeout)) {
+                    break;
                 }
             }
             numNodes++;
@@ -401,6 +402,9 @@ final class PathFinder {
         visited.add(start);
         final int w = size.width();
         while (!queue.isEmpty()) {
+            if (ctx.isCancelled()) {
+                return null;
+            }
             final NodePos node = queue.poll();
             final int nx = node.minX(), ny = node.minY(), nz = node.minZ();
             if (isInBounds(ctx.maxHeight, ny)) {

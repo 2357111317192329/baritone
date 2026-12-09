@@ -18,7 +18,6 @@
 package baritone.utils;
 
 import baritone.Baritone;
-import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
@@ -26,6 +25,7 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.Enchantment;
@@ -37,7 +37,9 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.List;
-import java.util.function.ToDoubleFunction;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.Function;
 
 /**
  * A cached list of the best tools on the hotbar for any block
@@ -50,14 +52,22 @@ public class ToolSet {
      * A cache mapping a {@link Block} to how long it will take to break
      * with this toolset, given the optimum tool is used.
      */
-    private final Object2DoubleOpenHashMap<Block> breakStrengthCache;
+    private final ConcurrentMap<Block, Double> breakStrengthCache = new ConcurrentHashMap<>();
 
     /**
      * My buddy leijurv owned me so we have this to not create a new lambda instance.
      */
-    private final ToDoubleFunction<Block> backendCalculation;
+    private final Function<Block, Double> backendCalculation;
 
     private final LocalPlayer player;
+
+    /**
+     * Snapshot of the hotbar taken on construction. The pathing thread must see one fixed cost function for
+     * the whole calculation, and it must not touch the live inventory off the main thread.
+     */
+    private final ItemStack[] hotbar = new ItemStack[Inventory.getSelectionSize()];
+
+    private final int selectedSlot;
 
     /**
      * Used for evaluating the material cost of a tool.
@@ -74,8 +84,12 @@ public class ToolSet {
     );
 
     public ToolSet(LocalPlayer player) {
-        breakStrengthCache = new Object2DoubleOpenHashMap<>();
         this.player = player;
+        Inventory inventory = player.getInventory();
+        for (int i = 0; i < hotbar.length; i++) {
+            hotbar[i] = inventory.getItem(i).copy();
+        }
+        this.selectedSlot = inventory.getSelectedSlot();
 
         if (Baritone.settings().considerPotionEffects.value) {
             double amplifier = potionAmplifier();
@@ -141,7 +155,7 @@ public class ToolSet {
         possible, this lets us make pathing depend on the actual tool to be used (if auto tool is disabled)
         */
         if (!Baritone.settings().autoTool.value && pathingCalculation) {
-            return player.getInventory().getSelectedSlot();
+            return selectedSlot;
         }
 
         int best = 0;
@@ -149,8 +163,8 @@ public class ToolSet {
         int lowestCost = Integer.MIN_VALUE;
         boolean bestSilkTouch = false;
         BlockState blockState = b.defaultBlockState();
-        for (int i = 0; i < 9; i++) {
-            ItemStack itemStack = player.getInventory().getItem(i);
+        for (int i = 0; i < hotbar.length; i++) {
+            ItemStack itemStack = pathingCalculation ? hotbar[i] : player.getInventory().getItem(i);
             if (!Baritone.settings().useSwordToMine.value && itemStack.is(ItemTags.SWORDS)) {
                 continue;
             }
@@ -186,7 +200,7 @@ public class ToolSet {
      * @return A double containing the destruction ticks with the best tool
      */
     private double getBestDestructionTime(Block b) {
-        ItemStack stack = player.getInventory().getItem(getBestSlot(b, false, true));
+        ItemStack stack = hotbar[getBestSlot(b, false, true)];
         return calculateSpeedVsBlock(stack, b.defaultBlockState()) * avoidanceMultiplier(b);
     }
 

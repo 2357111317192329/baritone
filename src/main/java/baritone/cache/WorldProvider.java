@@ -25,11 +25,11 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.util.Tuple;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
-import org.apache.commons.lang3.SystemUtils;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
@@ -155,16 +155,47 @@ public class WorldProvider implements IWorldProvider {
                 mcWorld = ctx.world();
                 return Optional.empty();
             }
-            if (SystemUtils.IS_OS_WINDOWS) {
-                folderName = folderName.replace(":", "_");
-            }
             // TODO: This should probably be in "baritone/servers"
-            worldDir = baritone.getDirectory().resolve(folderName);
+            worldDir = baritone.getDirectory().resolve(serverFolderName(baritone.getDirectory(), folderName));
             // Just write the readme to the baritone directory instead of each server save in it
             readmeDir = baritone.getDirectory();
         }
 
         return Optional.of(new Tuple<>(worldDir, readmeDir));
+    }
+
+    /**
+     * Use portable names for new server caches. The legacy Windows mapping for "host:port" is
+     * unchanged, and an existing directory under the raw name on platforms that allow it is kept.
+     */
+    static String serverFolderName(Path baritoneDir, String rawName) {
+        String sanitised = sanitizeFileName(rawName);
+        if (!sanitised.equals(rawName)) {
+            try {
+                Path legacyName = baritoneDir.getFileSystem().getPath(rawName);
+                if (legacyName.getRoot() == null && legacyName.getNameCount() == 1
+                        && legacyName.toString().equals(rawName) && !rawName.equals(".") && !rawName.equals("..")
+                        && Files.isDirectory(baritoneDir.resolve(legacyName))) {
+                    return rawName;
+                }
+            } catch (InvalidPathException ignored) {
+                // the raw name is not a legal path on this platform, so nothing can exist under it
+            }
+        }
+        return sanitised;
+    }
+
+    static String sanitizeFileName(String name) {
+        StringBuilder out = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            out.append(c < 0x20 || "\\/:*?\"<>|".indexOf(c) >= 0 ? '_' : c);
+        }
+        int end = out.length();
+        while (end > 0 && (out.charAt(end - 1) == '.' || out.charAt(end - 1) == ' ')) {
+            end--;
+        }
+        return end == 0 ? "_" : out.substring(0, end);
     }
 
     /**

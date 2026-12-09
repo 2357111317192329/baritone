@@ -204,15 +204,18 @@ public final class NetherPathfinder implements AutoCloseable {
         if (!inBounds(y1) || !inBounds(y2)) {
             throw new IllegalArgumentException("Invalid y1 or y2");
         }
-        // The flag is cleared when the search ends, not when one starts. Clearing it here would
-        // drop a cancel that arrived while this call was still queued behind the lock -- which is
-        // exactly the cancel that destroy() sends -- and that search would then run to its full
-        // timeout holding the lock. Clearing on the way out instead means a cancellation is
-        // honoured by the search it was aimed at and never leaks into the search after it.
+        // Clear cancellation on the way out so a request received just before pathFind still
+        // applies to this search and does not leak into the next one.
         try {
             final Size size = atLeastX4 ? Size.X4 : Size.X2;
             final NodePos start = PathFinder.findAir(this, size, x1, y1, z1, defaultAirElseGenerate);
+            if (start == null) {
+                return null;
+            }
             final NodePos goal = PathFinder.findAir(this, size, x2, y2, z2, defaultAirElseGenerate);
+            if (goal == null) {
+                return null;
+            }
             final PathFinder.Path path = PathFinder.findPathSegment(this, start, goal, atLeastX4, failTimeoutInMillis, defaultAirElseGenerate, fakeChunkCost);
             if (path == null) {
                 return null;
@@ -232,7 +235,8 @@ public final class NetherPathfinder implements AutoCloseable {
         return this.cancelFlag.get();
     }
 
-    boolean clearCancelled() {
+    /** Clears a pending cancellation after its search has stopped. */
+    public boolean clearCancelled() {
         return this.cancelFlag.getAndSet(false);
     }
 
@@ -273,7 +277,7 @@ public final class NetherPathfinder implements AutoCloseable {
 
     /**
      * Loads the Baritone region holding chunk (cx, cz) the first time it is asked about. A chunk
-     * that is already in the table wins over the file's. Returns the milliseconds spent on the file.
+     * that is already in the table wins over the file's. Returns the nanoseconds spent reading a region.
      */
     long tryLoadRegion(int cx, int cz) {
         if (this.baritoneCache == null) {
@@ -284,9 +288,9 @@ public final class NetherPathfinder implements AutoCloseable {
         if (!this.checkedRegions.add(key(regionX, regionZ))) {
             return 0;
         }
-        final long t1 = System.currentTimeMillis();
+        final long start = System.nanoTime();
         final boolean read = BaritoneRegion.load(this.baritoneCache, regionX, regionZ,
                 (x, z, chunk) -> this.chunks.putIfAbsent(key(x, z), new Entry(true, chunk, x, z)));
-        return read ? System.currentTimeMillis() - t1 : 0;
+        return read ? System.nanoTime() - start : 0;
     }
 }

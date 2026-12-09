@@ -1501,6 +1501,12 @@ public final class Settings {
     public final Setting<Integer> elytraPitchRange = new Setting<>(25);
 
     /**
+     * The number of path nodes ahead of the player to consider as flight targets. Higher values can
+     * smooth out cornering at firework speeds but cost more to search.
+     */
+    public final Setting<Integer> elytraPathLookahead = new Setting<>(20);
+
+    /**
      * The minimum speed that the player can drop to (in blocks/tick) before a firework is automatically deployed.
      */
     public final Setting<Double> elytraFireworkSpeed = new Setting<>(1.2);
@@ -1544,6 +1550,11 @@ public final class Settings {
      * Automatically path to and jump off of ledges to initiate elytra flight when grounded.
      */
     public final Setting<Boolean> elytraAutoJump = new Setting<>(false);
+
+    /**
+     * When {@link #elytraAutoJump} cannot find a reachable ledge, try jumping and using a firework from the ground.
+     */
+    public final Setting<Boolean> elytraStandingTakeoff = new Setting<>(true);
 
     /**
      * The seed used to generate chunks for long distance elytra path-finding in the nether.

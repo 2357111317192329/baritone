@@ -166,6 +166,14 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         return Optional.empty();
     }
 
+    /** Returns the rotation that will be applied to this tick's movement packet. */
+    public Rotation getRotationForThisTick() {
+        if (this.target == null || this.target.mode == Target.Mode.NONE) {
+            return new Rotation(ctx.player().getYRot(), ctx.player().getXRot());
+        }
+        return this.processor.peekRotation(this.target.rotation);
+    }
+
     @Override
     public void onPlayerRotationMove(RotationMoveEvent event) {
         if (this.target != null) {

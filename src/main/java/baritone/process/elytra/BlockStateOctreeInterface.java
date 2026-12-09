@@ -25,21 +25,22 @@ import baritone.process.elytra.pathfinder.NetherPathfinder;
  */
 public final class BlockStateOctreeInterface {
 
-    private final NetherPathfinderContext context;
     private final NetherPathfinder pathfinder;
     private final int minY;
-    // The chunk the last lookup fell in, so that a run of lookups inside one chunk costs one table
-    // lookup. Cleared under the write lock by whatever replaces or culls chunks.
-    Chunk chunk;
 
-    // Guarantee that the first lookup will fetch the context by setting MAX_VALUE
-    private int prevChunkX = Integer.MAX_VALUE;
-    private int prevChunkZ = Integer.MAX_VALUE;
+    // The game thread and the solver can both hold the read lock. Publish the coordinates and
+    // chunk together so one reader cannot see a chunk that belongs to the other's coordinates.
+    private volatile CachedLookup lastLookup;
+
+    private record CachedLookup(int x, int z, Chunk chunk) {}
 
     public BlockStateOctreeInterface(final NetherPathfinderContext context) {
-        this.context = context;
         this.pathfinder = context.context;
         this.minY = context.minY;
+    }
+
+    void clear() {
+        this.lastLookup = null;
     }
 
     public boolean get0(final int x, final int y, final int z) {
@@ -49,11 +50,15 @@ public final class BlockStateOctreeInterface {
         }
         final int chunkX = x >> 4;
         final int chunkZ = z >> 4;
-        if (this.chunk == null | ((chunkX ^ this.prevChunkX) | (chunkZ ^ this.prevChunkZ)) != 0) {
-            this.prevChunkX = chunkX;
-            this.prevChunkZ = chunkZ;
-            this.chunk = this.pathfinder.getChunkOrDefault(chunkX, chunkZ, true);
+        final CachedLookup last = this.lastLookup;
+        if (last != null && last.x() == chunkX && last.z() == chunkZ) {
+            return last.chunk().isSolid(x & 15, adjustedY, z & 15);
         }
-        return this.chunk.isSolid(x & 0xF, adjustedY, z & 0xF);
+        final Chunk chunk = this.pathfinder.getChunkOrDefault(chunkX, chunkZ, true);
+        // A concurrent path search can load a previously missing chunk from the disk cache.
+        if (chunk != Chunk.SOLID) {
+            this.lastLookup = new CachedLookup(chunkX, chunkZ, chunk);
+        }
+        return chunk.isSolid(x & 15, adjustedY, z & 15);
     }
 }
