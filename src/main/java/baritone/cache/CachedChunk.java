@@ -157,7 +157,7 @@ public final class CachedChunk {
 
     public final long cacheTimestamp;
 
-    CachedChunk(int x, int z, int height, BitSet data, BlockState[] overview, Map<String, List<BlockPos>> specialBlockLocations, long cacheTimestamp) {
+    CachedChunk(int x, int z, int height, int minY, BitSet data, BlockState[] overview, Map<String, List<BlockPos>> specialBlockLocations, long cacheTimestamp) {
         this.size = size(height);
         this.sizeInBytes = sizeInBytes(size);
         validateSize(data);
@@ -174,7 +174,7 @@ public final class CachedChunk {
             this.special = null;
         } else {
             this.special = new Int2ObjectOpenHashMap<>();
-            setSpecial();
+            setSpecial(minY);
         }
         calculateHeightMap();
     }
@@ -187,10 +187,10 @@ public final class CachedChunk {
         return size / 8;
     }
 
-    private final void setSpecial() {
+    private void setSpecial(int minY) {
         for (Map.Entry<String, List<BlockPos>> entry : specialBlockLocations.entrySet()) {
             for (BlockPos pos : entry.getValue()) {
-                special.put(getPositionIndex(pos.getX(), pos.getY(), pos.getZ()), entry.getKey());
+                special.put(getPositionIndex(pos.getX(), pos.getY() - minY, pos.getZ()), entry.getKey());
             }
         }
     }

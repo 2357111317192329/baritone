@@ -20,6 +20,7 @@ package baritone.cache;
 import baritone.Baritone;
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
+import baritone.api.Settings;
 import baritone.api.cache.ICachedWorld;
 import baritone.api.cache.IWorldData;
 import baritone.api.utils.Helper;
@@ -40,9 +41,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.SequencedSet;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author Brady
@@ -54,6 +59,13 @@ public final class CachedWorld implements ICachedWorld, Helper {
      * The maximum number of regions in any direction from (0,0)
      */
     private static final int REGION_MAX = 30_000_000 / 512 + 1;
+
+    private static final ScheduledThreadPoolExecutor AUTOSAVE = new ScheduledThreadPoolExecutor(
+            1, Thread.ofPlatform().daemon().name("Baritone Cache Autosave").factory());
+
+    static {
+        AUTOSAVE.setRemoveOnCancelPolicy(true);
+    }
 
     /**
      * A map of all of the cached regions.
@@ -74,12 +86,13 @@ public final class CachedWorld implements ICachedWorld, Helper {
      * The directory that the cached region files are saved to
      */
     private final String directory;
+    private final Settings settings;
 
     /**
      * Queue of positions to pack. Refers to the toPackMap, in that every element of this queue will be a
      * key in that map.
      */
-    private final LinkedBlockingQueue<ChunkPos> toPackQueue = new LinkedBlockingQueue<>();
+    private final SequencedSet<ChunkPos> toPackQueue = new LinkedHashSet<>();
 
     /**
      * All chunk positions pending packing. This map will be updated in-place if a new update to the chunk occurs
@@ -87,11 +100,18 @@ public final class CachedWorld implements ICachedWorld, Helper {
      */
     private final Map<ChunkPos, LevelChunk> toPackMap = CacheBuilder.newBuilder().softValues().<ChunkPos, LevelChunk>build().asMap();
 
+    // Guards the queue and its worker, and the lifetime of the autosave task.
+    private final Object workerLock = new Object();
+    private int openWorlds;
+    private ScheduledFuture<?> autosave;
+    private boolean packing;
+    private boolean saveAfterPacking;
+
     private final DimensionType dimension;
 
     private final ResourceKey<Level> dimensionId;
 
-    CachedWorld(Path directory, DimensionType dimension, ResourceKey<Level> dimensionId) {
+    CachedWorld(Path directory, DimensionType dimension, ResourceKey<Level> dimensionId, Settings settings) {
         if (!Files.exists(directory)) {
             try {
                 Files.createDirectories(directory);
@@ -101,28 +121,47 @@ public final class CachedWorld implements ICachedWorld, Helper {
         this.directory = directory.toString();
         this.dimension = dimension;
         this.dimensionId = dimensionId;
+        this.settings = settings;
         System.out.println("Cached world directory: " + directory);
-        Baritone.getExecutor().execute(new PackerThread());
-        Baritone.getExecutor().execute(() -> {
-            try {
-                Thread.sleep(30000);
-                while (true) {
-                    // since a region only saves if it's been modified since its last save
-                    // saving every 10 minutes means that once it's time to exit
-                    // we'll only have a couple regions to save
-                    save();
-                    Thread.sleep(600000);
-                }
-            } catch (InterruptedException e) {
-                e.printStackTrace();
+    }
+
+    void open() {
+        synchronized (workerLock) {
+            if (openWorlds++ == 0) {
+                autosave = AUTOSAVE.scheduleWithFixedDelay(this::save, 30, 600, TimeUnit.SECONDS);
             }
-        });
+        }
+    }
+
+    void close() {
+        synchronized (workerLock) {
+            if (openWorlds == 0 || --openWorlds != 0) {
+                return;
+            }
+            autosave.cancel(false);
+            autosave = null;
+            // Flush after the last queued chunk is packed, without waiting on the game thread.
+            saveAfterPacking = true;
+            startPacker();
+        }
     }
 
     @Override
     public final void queueForPacking(LevelChunk chunk) {
-        if (toPackMap.put(chunk.getPos(), chunk) == null) {
+        synchronized (workerLock) {
+            if (openWorlds == 0) {
+                return;
+            }
+            toPackMap.put(chunk.getPos(), chunk);
             toPackQueue.add(chunk.getPos());
+            startPacker();
+        }
+    }
+
+    private void startPacker() {
+        if (!packing) {
+            packing = true;
+            Baritone.getExecutor().execute(this::packQueuedChunks);
         }
     }
 
@@ -171,17 +210,27 @@ public final class CachedWorld implements ICachedWorld, Helper {
     }
 
     private void updateCachedChunk(CachedChunk chunk) {
-        CachedRegion region = getOrCreateRegion(chunk.x >> 5, chunk.z >> 5);
-        region.updateCachedChunk(chunk.x & 31, chunk.z & 31, chunk);
+        final int regionX = chunk.x >> 5;
+        final int regionZ = chunk.z >> 5;
+        while (true) {
+            CachedRegion region = getOrCreateRegion(regionX, regionZ);
+            synchronized (region) {
+                if (getRegion(regionX, regionZ) == region) {
+                    region.updateCachedChunk(chunk.x & 31, chunk.z & 31, chunk);
+                    return;
+                }
+            }
+        }
     }
 
     @Override
     public final void save() {
-        if (!Baritone.settings().chunkCaching.value) {
+        final long expirySeconds = this.settings.cachedChunksExpirySeconds.value;
+        if (!this.settings.chunkCaching.value) {
             System.out.println("Not saving to disk; chunk caching is disabled.");
             allRegions().forEach(region -> {
                 if (region != null) {
-                    region.removeExpired();
+                    region.removeExpired(expirySeconds);
                 }
             }); // even if we aren't saving to disk, still delete expired old chunks from RAM
             prune();
@@ -190,7 +239,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
         long start = System.nanoTime() / 1000000L;
         allRegions().parallelStream().forEach(region -> {
             if (region != null) {
-                region.save(this.directory);
+                region.save(this.directory, expirySeconds);
             }
         });
         long now = System.nanoTime() / 1000000L;
@@ -201,8 +250,8 @@ public final class CachedWorld implements ICachedWorld, Helper {
     /**
      * Delete regions that are too far from the player
      */
-    private synchronized void prune() {
-        if (!Baritone.settings().pruneRegionsFromRAM.value) {
+    private void prune() {
+        if (!this.settings.pruneRegionsFromRAM.value) {
             return;
         }
         BlockPos pruneCenter = guessPosition();
@@ -215,8 +264,15 @@ public final class CachedWorld implements ICachedWorld, Helper {
             double distZ = ((region.getZ() << 9) + 256) - pruneCenter.getZ();
             double dist = Math.sqrt(distX * distX + distZ * distZ);
             if (dist > 1024) {
-                logDebug("Deleting cached region from ram");
-                cachedRegions.remove(getRegionID(region.getX(), region.getZ()));
+                synchronized (region) {
+                    // An autosave can overlap packing. Keep updates that happened after the save.
+                    if (this.settings.chunkCaching.value && region.hasUnsavedChanges()) {
+                        continue;
+                    }
+                    synchronized (this) {
+                        cachedRegions.remove(getRegionID(region.getX(), region.getZ()), region);
+                    }
+                }
             }
         }
     }
@@ -257,9 +313,10 @@ public final class CachedWorld implements ICachedWorld, Helper {
     @Override
     public final void reloadAllFromDisk() {
         long start = System.nanoTime() / 1000000L;
+        final long expirySeconds = this.settings.cachedChunksExpirySeconds.value;
         allRegions().forEach(region -> {
             if (region != null) {
-                region.load(this.directory);
+                region.load(this.directory, expirySeconds);
             }
         });
         long now = System.nanoTime() / 1000000L;
@@ -293,7 +350,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
                 return region;
             }
             CachedRegion newRegion = new CachedRegion(regionX, regionZ, dimension, dimensionId);
-            newRegion.load(this.directory);
+            newRegion.load(this.directory, this.settings.cachedChunksExpirySeconds.value);
             synchronized (this) {
                 cachedRegions.put(getRegionID(regionX, regionZ), newRegion);
             }
@@ -348,31 +405,35 @@ public final class CachedWorld implements ICachedWorld, Helper {
         return regionX <= REGION_MAX && regionX >= -REGION_MAX && regionZ <= REGION_MAX && regionZ >= -REGION_MAX;
     }
 
-    private class PackerThread implements Runnable {
-
-        public void run() {
-            while (true) {
-                try {
-                    ChunkPos pos = toPackQueue.take();
-                    LevelChunk chunk = toPackMap.remove(pos);
-                    if (chunk == null) {
-                        // toPackMap has soft values, so the chunk can be collected while it waits in the queue
-                        // and then queueForPacking queues its position a second time
+    private void packQueuedChunks() {
+        while (true) {
+            ChunkPos pos;
+            LevelChunk chunk = null;
+            synchronized (workerLock) {
+                pos = toPackQueue.isEmpty() ? null : toPackQueue.removeFirst();
+                if (pos == null) {
+                    if (!saveAfterPacking) {
+                        packing = false;
+                        return;
+                    }
+                    saveAfterPacking = false;
+                } else {
+                    // A soft value may have been collected while it was waiting in the queue.
+                    chunk = toPackMap.remove(pos);
+                    if (toPackQueue.size() > this.settings.chunkPackerQueueMaxSize.value) {
                         continue;
                     }
-                    if (toPackQueue.size() > Baritone.settings().chunkPackerQueueMaxSize.value) {
-                        continue;
-                    }
-                    CachedChunk cached = ChunkPacker.pack(chunk);
-                    CachedWorld.this.updateCachedChunk(cached);
-                    //System.out.println("Processed chunk at " + chunk.x + "," + chunk.z);
-                } catch (InterruptedException e) {
-                    e.printStackTrace();
-                    break;
-                } catch (Throwable th) {
-                    // in the case of an exception, keep consuming from the queue so as not to leak memory
-                    th.printStackTrace();
                 }
+            }
+            try {
+                if (pos == null) {
+                    save();
+                } else if (chunk != null) {
+                    updateCachedChunk(ChunkPacker.pack(chunk));
+                }
+            } catch (Throwable th) {
+                // One bad chunk must not leave later chunks stranded in the queue.
+                th.printStackTrace();
             }
         }
     }

@@ -232,7 +232,8 @@ public class MovementParkour extends Movement {
     @Override
     protected Set<BetterBlockPos> calculateValidPositions() {
         Set<BetterBlockPos> set = new HashSet<>();
-        for (int i = 0; i <= dist; i++) {
+        // Include the step back before the run-up.
+        for (int i = -1; i <= dist; i++) {
             for (int y = 0; y < 2; y++) {
                 set.add(src.relative(direction, i).above(y));
             }

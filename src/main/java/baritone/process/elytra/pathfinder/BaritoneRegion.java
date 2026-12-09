@@ -77,7 +77,7 @@ final class BaritoneRegion {
     static void parse(InputStream raw, int regionX, int regionZ, NetherPathfinder.Dimension dimension, ChunkSink sink) throws IOException {
         final DataInputStream in = new DataInputStream(raw);
         final int magic = in.readInt();
-        if (magic != CachedRegion.CACHED_REGION_MAGIC) {
+        if (!CachedRegion.isSupportedFormat(magic)) {
             System.err.println("[nether-pathfinder] bad magic for baritone region " + regionX + "," + regionZ);
             return;
         }

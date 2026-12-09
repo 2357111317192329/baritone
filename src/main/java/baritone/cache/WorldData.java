@@ -42,16 +42,13 @@ public class WorldData implements IWorldData {
 
     WorldData(Path directory, DimensionType dimension, ResourceKey<Level> dimensionId) {
         this.directory = directory;
-        this.cache = new CachedWorld(directory.resolve("cache"), dimension, dimensionId);
+        this.cache = new CachedWorld(directory.resolve("cache"), dimension, dimensionId, Baritone.settings());
         this.waypoints = new WaypointCollection(directory.resolve("waypoints"));
         this.dimension = dimension;
     }
 
     public void onClose() {
-        Baritone.getExecutor().execute(() -> {
-            System.out.println("Started saving the world in a new thread");
-            cache.save();
-        });
+        cache.close();
     }
 
     @Override

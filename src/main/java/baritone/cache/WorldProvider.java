@@ -45,7 +45,7 @@ public class WorldProvider implements IWorldProvider {
 
     private final Baritone baritone;
     private final IPlayerContext ctx;
-    private WorldData currentWorld;
+    private volatile WorldData currentWorld;
 
     /**
      * This lets us detect a broken load/unload hook.
@@ -60,7 +60,9 @@ public class WorldProvider implements IWorldProvider {
 
     @Override
     public final WorldData getCurrentWorld() {
-        this.detectAndHandleBrokenLoading();
+        if (ctx.minecraft().isSameThread()) {
+            this.detectAndHandleBrokenLoading();
+        }
         return this.currentWorld;
     }
 
@@ -92,20 +94,26 @@ public class WorldProvider implements IWorldProvider {
 
             System.out.println("Baritone world data dir: " + worldDataDir);
             synchronized (worldCache) {
-                this.currentWorld = worldCache.computeIfAbsent(worldDataDir, d -> new WorldData(d, world.dimensionType(), world.dimension()));
+                WorldData data = worldCache.computeIfAbsent(worldDataDir, d -> new WorldData(d, world.dimensionType(), world.dimension()));
+                if (this.currentWorld != data) {
+                    closeWorld();
+                    data.cache.open();
+                    this.currentWorld = data;
+                }
+                this.mcWorld = world;
             }
-            this.mcWorld = ctx.world();
         });
     }
 
     public final void closeWorld() {
-        WorldData world = this.currentWorld;
-        this.currentWorld = null;
-        this.mcWorld = null;
-        if (world == null) {
-            return;
+        synchronized (worldCache) {
+            WorldData world = this.currentWorld;
+            this.currentWorld = null;
+            this.mcWorld = null;
+            if (world != null) {
+                world.onClose();
+            }
         }
-        world.onClose();
     }
 
     private Path getWorldDataDirectory(Path parent, Level world) {
@@ -143,7 +151,7 @@ public class WorldProvider implements IWorldProvider {
             } else {
                 //replaymod causes null currentServer and false singleplayer.
                 System.out.println("World seems to be a replay. Not loading Baritone cache.");
-                currentWorld = null;
+                closeWorld();
                 mcWorld = ctx.world();
                 return Optional.empty();
             }

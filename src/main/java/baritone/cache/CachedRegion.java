@@ -47,6 +47,12 @@ public final class CachedRegion implements ICachedRegion {
      * Magic value to detect invalid cache files, or incompatible cache files saved in an old version of Baritone
      */
     public static final int CACHED_REGION_MAGIC = 456022911;
+    private static final int WIDE_LOCATION_COUNTS_MAGIC = 456022912;
+    private static final int MAX_SHORT_LOCATION_COUNT = 0xffff;
+
+    public static boolean isSupportedFormat(int magic) {
+        return magic == CACHED_REGION_MAGIC || magic == WIDE_LOCATION_COUNTS_MAGIC;
+    }
 
     /**
      * All of the chunks in this region: A 32x32 array of them.
@@ -99,10 +105,11 @@ public final class CachedRegion implements ICachedRegion {
         ArrayList<BlockPos> res = new ArrayList<>();
         for (int chunkX = 0; chunkX < 32; chunkX++) {
             for (int chunkZ = 0; chunkZ < 32; chunkZ++) {
-                if (chunks[chunkX][chunkZ] == null) {
+                CachedChunk chunk = chunks[chunkX][chunkZ];
+                if (chunk == null) {
                     continue;
                 }
-                ArrayList<BlockPos> locs = chunks[chunkX][chunkZ].getAbsoluteBlocks(block);
+                ArrayList<BlockPos> locs = chunk.getAbsoluteBlocks(block);
                 if (locs != null) {
                     res.addAll(locs);
                 }
@@ -116,12 +123,19 @@ public final class CachedRegion implements ICachedRegion {
         hasUnsavedChanges = true;
     }
 
+    synchronized boolean hasUnsavedChanges() {
+        return hasUnsavedChanges;
+    }
 
-    public synchronized final void save(String directory) {
+    public final void save(String directory) {
+        save(directory, Baritone.settings().cachedChunksExpirySeconds.value);
+    }
+
+    synchronized void save(String directory, long expirySeconds) {
         if (!hasUnsavedChanges) {
             return;
         }
-        removeExpired();
+        removeExpired(expirySeconds);
         try {
             Path path = Paths.get(directory);
             if (!Files.exists(path)) {
@@ -138,7 +152,8 @@ public final class CachedRegion implements ICachedRegion {
                     // trip through deflate, and there's 262k of them for the overview alone
                     DataOutputStream out = new DataOutputStream(new BufferedOutputStream(gzipOut, 65536))
             ) {
-                out.writeInt(CACHED_REGION_MAGIC);
+                boolean wideLocationCounts = needsWideLocationCounts();
+                out.writeInt(wideLocationCounts ? WIDE_LOCATION_COUNTS_MAGIC : CACHED_REGION_MAGIC);
                 for (int x = 0; x < 32; x++) {
                     for (int z = 0; z < 32; z++) {
                         CachedChunk chunk = this.chunks[x][z];
@@ -169,7 +184,11 @@ public final class CachedRegion implements ICachedRegion {
                             out.writeShort(locs.entrySet().size());
                             for (Map.Entry<String, List<BlockPos>> entry : locs.entrySet()) {
                                 out.writeUTF(entry.getKey());
-                                out.writeShort(entry.getValue().size());
+                                if (wideLocationCounts) {
+                                    out.writeInt(entry.getValue().size());
+                                } else {
+                                    out.writeShort(entry.getValue().size());
+                                }
                                 for (BlockPos pos : entry.getValue()) {
                                     out.writeByte((byte) (pos.getZ() << 4 | pos.getX()));
                                     out.writeInt(pos.getY()-dimension.minY());
@@ -194,7 +213,23 @@ public final class CachedRegion implements ICachedRegion {
         }
     }
 
-    public synchronized void load(String directory) {
+    private boolean needsWideLocationCounts() {
+        for (CachedChunk[] row : chunks) {
+            for (CachedChunk chunk : row) {
+                if (chunk != null && chunk.getRelativeBlocks().values().stream()
+                        .anyMatch(locs -> locs.isEmpty() || locs.size() > MAX_SHORT_LOCATION_COUNT)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public void load(String directory) {
+        load(directory, Baritone.settings().cachedChunksExpirySeconds.value);
+    }
+
+    synchronized void load(String directory, long expirySeconds) {
         try {
             Path path = Paths.get(directory);
             if (!Files.exists(path)) {
@@ -216,10 +251,8 @@ public final class CachedRegion implements ICachedRegion {
                     DataInputStream in = new DataInputStream(new BufferedInputStream(gzipIn, 65536))
             ) {
                 int magic = in.readInt();
-                if (magic != CACHED_REGION_MAGIC) {
-                    // in the future, if we change the format on disk
-                    // we can keep converters for the old format
-                    // by switching on the magic value, and either loading it normally, or loading through a converter.
+                boolean wideLocationCounts = magic == WIDE_LOCATION_COUNTS_MAGIC;
+                if (!isSupportedFormat(magic)) {
                     throw new IOException("Bad magic value " + magic);
                 }
                 boolean[][] present = new boolean[32][32];
@@ -259,26 +292,30 @@ public final class CachedRegion implements ICachedRegion {
                 for (int x = 0; x < 32; x++) {
                     for (int z = 0; z < 32; z++) {
                         if (present[x][z]) {
-                            // 16 * 16 * 256 = 65536 so a short is enough
-                            // ^ haha jokes on leijurv, java doesn't have unsigned types so that isn't correct
-                            //   also why would you have more than 32767 special blocks in a chunk
-                            // haha double jokes on you now it works for 65535 not just 32767
-                            int numSpecialBlockTypes = in.readShort() & 0xffff;
+                            int remainingLocations = 16 * 16 * dimension.height();
+                            int numSpecialBlockTypes = in.readUnsignedShort();
                             for (int i = 0; i < numSpecialBlockTypes; i++) {
                                 String blockName = in.readUTF();
                                 BlockUtils.stringToBlockRequired(blockName);
-                                List<BlockPos> locs = new ArrayList<>();
-                                location[x][z].put(blockName, locs);
-                                int numLocations = in.readShort() & 0xffff;
-                                if (numLocations == 0) {
-                                    // an entire chunk full of air can happen in the end
-                                    numLocations = 65536;
+                                int numLocations = wideLocationCounts ? in.readInt() : in.readUnsignedShort();
+                                if (!wideLocationCounts && numLocations == 0) {
+                                    // Old writers never generated an empty list, but did wrap 65,536 to zero.
+                                    numLocations = MAX_SHORT_LOCATION_COUNT + 1;
                                 }
+                                if (numLocations < 0 || numLocations > remainingLocations) {
+                                    throw new IOException("Invalid special block count: " + numLocations);
+                                }
+                                remainingLocations -= numLocations;
+                                List<BlockPos> locs = new ArrayList<>(numLocations);
+                                location[x][z].put(blockName, locs);
                                 for (int j = 0; j < numLocations; j++) {
                                     byte xz = in.readByte();
                                     int X = xz & 0x0f;
                                     int Z = (xz >>> 4) & 0x0f;
                                     int Y = in.readInt();
+                                    if (Y < 0 || Y >= dimension.height()) {
+                                        throw new IOException("Invalid cached block Y offset: " + Y);
+                                    }
                                     locs.add(new BlockPos(X, Y+dimension.minY(), Z));
                                 }
                             }
@@ -300,12 +337,12 @@ public final class CachedRegion implements ICachedRegion {
                             int regionZ = this.z;
                             int chunkX = x + 32 * regionX;
                             int chunkZ = z + 32 * regionZ;
-                            this.chunks[x][z] = new CachedChunk(chunkX, chunkZ, dimension.height(), bitSets[x][z], overview[x][z], location[x][z], cacheTimestamp[x][z]);
+                            this.chunks[x][z] = new CachedChunk(chunkX, chunkZ, dimension.height(), dimension.minY(), bitSets[x][z], overview[x][z], location[x][z], cacheTimestamp[x][z]);
                         }
                     }
                 }
             }
-            removeExpired();
+            removeExpired(expirySeconds);
             hasUnsavedChanges = false;
             long end = System.nanoTime() / 1000000L;
             System.out.println("Loaded region successfully in " + (end - start) + "ms");
@@ -314,17 +351,20 @@ public final class CachedRegion implements ICachedRegion {
         }
     }
 
-    public synchronized final void removeExpired() {
-        long expiry = Baritone.settings().cachedChunksExpirySeconds.value;
-        if (expiry < 0) {
+    public final void removeExpired() {
+        removeExpired(Baritone.settings().cachedChunksExpirySeconds.value);
+    }
+
+    synchronized void removeExpired(long expirySeconds) {
+        if (expirySeconds < 0) {
             return;
         }
         long now = System.currentTimeMillis();
-        long oldestAcceptableAge = now - expiry * 1000L;
+        long oldestAcceptableAge = now - expirySeconds * 1000L;
         for (int x = 0; x < 32; x++) {
             for (int z = 0; z < 32; z++) {
                 if (this.chunks[x][z] != null && this.chunks[x][z].cacheTimestamp < oldestAcceptableAge) {
-                    System.out.println("Removing chunk " + (x + 32 * this.x) + "," + (z + 32 * this.z) + " because it was cached " + (now - this.chunks[x][z].cacheTimestamp) / 1000L + " seconds ago, and max age is " + expiry);
+                    System.out.println("Removing chunk " + (x + 32 * this.x) + "," + (z + 32 * this.z) + " because it was cached " + (now - this.chunks[x][z].cacheTimestamp) / 1000L + " seconds ago, and max age is " + expirySeconds);
                     this.chunks[x][z] = null;
                 }
             }

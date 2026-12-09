@@ -44,9 +44,13 @@ public class BaritoneRegionTest {
      * the pathfinder also flies around.
      */
     private static byte[] region() throws Exception {
+        return region(456022911);
+    }
+
+    private static byte[] region(int magic) throws Exception {
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (GZIPOutputStream gz = new GZIPOutputStream(bytes); DataOutputStream out = new DataOutputStream(gz)) {
-            out.writeInt(456022911);
+            out.writeInt(magic);
             for (int x = 0; x < 32; x++) {
                 for (int z = 0; z < 32; z++) {
                     if (x == 3 && z == 5) {
@@ -95,6 +99,17 @@ public class BaritoneRegionTest {
         assertFalse(found[0].isSolid(7, 2, 3));
         assertFalse(found[0].isSolid(3, 2, 1));
         assertTrue(found[0].isEmptyX16(64));
+    }
+
+    @Test
+    public void readsTheSameChunkBitsWithWideLocationCountMagic() throws Exception {
+        final Chunk[] found = new Chunk[1];
+        try (java.io.InputStream in = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(region(456022912)))) {
+            BaritoneRegion.parse(in, 0, 0, NetherPathfinder.Dimension.NETHER, (x, z, chunk) -> found[0] = chunk);
+        }
+        assertNotNull(found[0]);
+        assertTrue(found[0].isSolid(1, 2, 3));
+        assertFalse(found[0].isSolid(2, 2, 3));
     }
 
     @Test
