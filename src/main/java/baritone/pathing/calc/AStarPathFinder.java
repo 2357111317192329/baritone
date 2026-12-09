@@ -43,6 +43,10 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
     private final Favoring favoring;
     private final CalculationContext calcContext;
 
+    // how much the last calculate0 chewed through. written at the end because the loop likes its locals
+    public int numNodesConsidered;
+    public int numMovementsConsidered;
+
     public AStarPathFinder(BetterBlockPos realStart, int startX, int startY, int startZ, Goal goal, Favoring favoring, CalculationContext context) {
         super(realStart, startX, startY, startZ, goal, context);
         this.favoring = favoring;
@@ -51,16 +55,9 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
 
     @Override
     protected Optional<IPath> calculate0(long primaryTimeout, long failureTimeout) {
-        int minY = calcContext.world.dimensionType().minY();
-        int height = calcContext.world.dimensionType().height();
-        long maxYExclusive = (long) minY + height;
-        if (height <= 0 || !isYInBounds(startY, minY, maxYExclusive)
-                || !BetterBlockPos.isValidForLongSerialization(startX, startY, startZ)) {
-            setMetrics(PathSearchMetrics.create(PathSearchMetrics.Outcome.INVALID_START, 0L,
-                    0, 0, 0, 0, 0, Double.POSITIVE_INFINITY));
-            return Optional.empty();
-        }
-        startNode = getNodeAtPosition(startX, startY, startZ, BetterBlockPos.serializeToLong(startX, startY, startZ));
+        int minY = calcContext.minY;
+        int maxY = calcContext.maxY;
+        startNode = getNodeAtPosition(startX, startY, startZ, BetterBlockPos.longHash(startX, startY, startZ));
         startNode.cost = 0;
         startNode.combinedCost = startNode.estimatedCostToGoal;
         BinaryHeapOpenSet openSet = new BinaryHeapOpenSet();
@@ -71,8 +68,8 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
             bestSoFar[i] = startNode;
         }
         MutableMoveResult res = new MutableMoveResult();
-        BetterWorldBorder worldBorder = new BetterWorldBorder(calcContext.world.getWorldBorder());
-        long startTime = System.nanoTime();
+        BetterWorldBorder worldBorder = calcContext.worldBorder;
+        long startTime = System.currentTimeMillis();
         boolean slowPath = Baritone.settings().slowPath.value;
         if (slowPath) {
             logDebug("slowPath is on, path timeout will be " + Baritone.settings().slowPathTimeoutMS.value + "ms instead of " + primaryTimeout + "ms");
@@ -106,10 +103,9 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
             mostRecentConsidered = currentNode;
             numNodes++;
             if (goal.isInGoal(currentNode.x, currentNode.y, currentNode.z)) {
-                long elapsedNanos = System.nanoTime() - startTime;
-                setMetrics(PathSearchMetrics.create(PathSearchMetrics.Outcome.SUCCESS, elapsedNanos,
-                        numNodes, numMovementsConsidered, numReopened, mapSize(), peakOpenSetSize, currentNode.cost));
-                logDebug("Took " + TimeUnit.NANOSECONDS.toMillis(elapsedNanos) + "ms, " + numMovementsConsidered + " movements considered");
+                this.numNodesConsidered = numNodes;
+                this.numMovementsConsidered = numMovementsConsidered;
+                logDebug("Took " + (System.currentTimeMillis() - startTime) + "ms, " + numMovementsConsidered + " movements considered");
                 return Optional.of(new Path(realStart, startNode, currentNode, numNodes, goal, calcContext));
             }
             for (Moves moves : allMoves) {
@@ -125,7 +121,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 if (!moves.dynamicXZ && !worldBorder.entirelyContains(newX, newZ)) {
                     continue;
                 }
-                if (!moves.dynamicY && !isYInBounds((long) currentNode.y + moves.yOffset, minY, maxYExclusive)) {
+                if (currentNode.y + moves.yOffset > maxY || currentNode.y + moves.yOffset < minY) {
                     continue;
                 }
                 res.reset();
@@ -178,15 +174,17 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                             SettingsUtil.maybeCensor(res.y),
                             SettingsUtil.maybeCensor(currentNode.y + moves.yOffset)));
                 }
-                if (!BetterBlockPos.isValidForLongSerialization(res.x, res.y, res.z)) {
-                    continue;
-                }
-                long positionKey = BetterBlockPos.serializeToLong(res.x, res.y, res.z);
+                long hashCode = BetterBlockPos.longHash(res.x, res.y, res.z);
+                PathNode neighbor = getNodeAtPosition(res.x, res.y, res.z, hashCode);
                 if (isFavoring) {
                     // see issue #18
-                    actionCost *= favoring.calculate(positionKey);
+                    // favoring only cares where you end up, not where you came from
+                    // so look it up once per node instead of 22 times
+                    if (neighbor.favor == 0) {
+                        neighbor.favor = favoring.calculate(hashCode);
+                    }
+                    actionCost *= neighbor.favor;
                 }
-                PathNode neighbor = getNodeAtPosition(res.x, res.y, res.z, positionKey);
                 double tentativeCost = currentNode.cost + actionCost;
                 if (neighbor.cost - tentativeCost > minimumImprovement) {
                     if (neighbor.cost < ActionCosts.COST_INF && !neighbor.isOpen()) {
@@ -202,7 +200,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                         peakOpenSetSize = Math.max(peakOpenSetSize, openSet.size());
                     }
                     for (int i = 0; i < COEFFICIENTS.length; i++) {
-                        double heuristic = neighbor.estimatedCostToGoal + neighbor.cost / COEFFICIENTS[i];
+                        double heuristic = neighbor.estimatedCostToGoal + neighbor.cost * INVERSE_COEFFICIENTS[i];
                         if (bestHeuristicSoFar[i] - heuristic > minimumImprovement) {
                             bestHeuristicSoFar[i] = heuristic;
                             bestSoFar[i] = neighbor;
@@ -214,6 +212,8 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                 }
             }
         }
+        this.numNodesConsidered = numNodes;
+        this.numMovementsConsidered = numMovementsConsidered;
         if (cancelRequested) {
             long elapsedNanos = System.nanoTime() - startTime;
             setMetrics(PathSearchMetrics.create(PathSearchMetrics.Outcome.CANCELLED, elapsedNanos,

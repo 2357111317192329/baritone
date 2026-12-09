@@ -133,7 +133,7 @@ public final class Settings {
     public final Setting<Double> blockBreakAdditionalPenalty = new Setting<>(2D);
 
     /**
-     * Additional penalty for hitting the space bar (ascend, pillar, or parkour) because it uses hunger
+     * Additional penalty for hitting the space bar (ascend, diagonal ascend, pillar, or parkour) because it uses hunger
      */
     public final Setting<Double> jumpPenalty = new Setting<>(2D);
 
@@ -288,7 +288,7 @@ public final class Settings {
      * <p>
      * If a schematic asks for a block on this mapping, all blocks on the mapped list will be accepted at that location as well
      * <p>
-     * Syntax same as <a href="https://baritone.leijurv.com/baritone/api/Settings.html#buildSubstitutes">buildSubstitutes</a>
+     * Syntax same as {@link #buildSubstitutes}
      */
     public final Setting<Map<Block, List<Block>>> buildValidSubstitutes = new Setting<>(new HashMap<>());
 
@@ -379,6 +379,30 @@ public final class Settings {
      * Sprint and jump a block early on ascends wherever possible
      */
     public final Setting<Boolean> sprintAscends = new Setting<>(true);
+
+    /**
+     * Sprint jump in 1x2 corridors and whenever walking under a low ceiling, bonking our head on it.
+     * <p>
+     * The sprint jump speed boost applies before we hit the ceiling, making this faster than just sprinting.
+     */
+    public final Setting<Boolean> headHitters = new Setting<>(false);
+
+    /**
+     * Also sprint jump under low ceilings on flat diagonal movements when {@link #headHitters} is enabled.
+     * Enabled by default. Disable this to limit head hitters to straight movements.
+     */
+    public final Setting<Boolean> headHittersDiagonal = new Setting<>(true);
+
+    /**
+     * Sprint jump along straight stretches of path, up single block steps and down small hills. Every jump is simulated
+     * first and only happens if it lands back on the path without fall damage.
+     */
+    public final Setting<Boolean> sprintJumping = new Setting<>(false);
+
+    /**
+     * Also sprint jump along flat diagonal stretches of path when {@link #sprintJumping} is enabled.
+     */
+    public final Setting<Boolean> sprintJumpingDiagonals = new Setting<>(true);
 
     /**
      * If we overshoot a traverse and end up one block beyond the destination, mark it as successful anyway.
@@ -810,6 +834,19 @@ public final class Settings {
     public final Setting<Boolean> sprintInWater = new Setting<>(true);
 
     /**
+     * Actually swim through water instead of bobbing along the bottom of it
+     * <p>
+     * Swimming works the same way it does for a player: hold sprint (ctrl) while in water to enter the swim
+     * state, then steer with yaw and pitch towards the goal. Since sprinting is what keeps the swim state
+     * alive, this requires {@link #allowSprint} and enough hunger to sprint; without it, baritone falls back
+     * to the normal walk-on-the-bottom behavior.
+     * <p>
+     * Water traversal is also costed at swim speed when this is on, unless depth strider makes walking the
+     * bottom the faster option.
+     */
+    public final Setting<Boolean> allowSwimming = new Setting<>(false);
+
+    /**
      * When GetToBlockProcess or MineProcess fails to calculate a path, instead of just giving up, mark the closest instance
      * of that block as "unreachable" and go towards the next closest. GetToBlock expands this search to the whole "vein"; MineProcess does not.
      * This is because MineProcess finds individual impossible blocks (like one block in a vein that has gravel on top then lava, so it can't break)
@@ -988,9 +1025,20 @@ public final class Settings {
     public final Setting<Boolean> replantNetherWart = new Setting<>(false);
 
     /**
+     * When enabled, farming will be restricted to the current selection.
+     */
+    public final Setting<Boolean> farmUsingSelection = new Setting<>(false);
+
+    /**
      * Farming will scan for at most this many blocks.
      */
     public final Setting<Integer> farmMaxScanSize = new Setting<>(256);
+
+    /**
+     * Keep the farm process active when crops are present but none are mature
+     * enough to harvest yet. Disabled by default to preserve legacy behavior.
+     */
+    public final Setting<Boolean> farmWaitForGrowth = new Setting<>(false);
 
     /**
      * When the cache scan gives less blocks than the maximum threshold (but still above zero), scan the main world too.
@@ -1138,9 +1186,14 @@ public final class Settings {
     public final Setting<Integer> builderTickScanRadius = new Setting<>(5);
 
     /**
-     * While mining, should it also consider dropped items of the correct type as a pathing destination (as well as ore blocks)?
+     * While mining, should it also consider dropped items of the correct type as a pathing destination.
      */
     public final Setting<Boolean> mineScanDroppedItems = new Setting<>(true);
+
+    /**
+     * While mining, should it also consider dropped items of the correct type as if they were broken with silk touch as a pathing destination.
+     */
+    public final Setting<Boolean> mineDropsConsiderSilkTouch = new Setting<>(true);
 
     /**
      * While mining, wait this number of milliseconds after mining an ore to see if it will drop an item
@@ -1522,6 +1575,11 @@ public final class Settings {
     public final Setting<Boolean> elytraAutoSwap = new Setting<>(true);
 
     /**
+     * Automatically swap a chestplate back onto the chest when elytra pathing finishes
+     */
+    public final Setting<Boolean> elytraReturnChestplate = new Setting<>(true);
+
+    /**
      * The minimum durability an elytra can have before being swapped
      */
     public final Setting<Integer> elytraMinimumDurability = new Setting<>(5);
@@ -1530,6 +1588,8 @@ public final class Settings {
      * The minimum fireworks before landing early for safety
      */
     public final Setting<Integer> elytraMinFireworksBeforeLanding = new Setting<>(5);
+    
+    public final Setting<Double> elytralandingspotdistance = new Setting<>(2.0);
 
     /**
      * Automatically land when elytra is almost out of durability, or almost out of fireworks
@@ -1545,7 +1605,42 @@ public final class Settings {
      * Maximum distance chunks can be before being culled from the nether pathfinder chunk cache
      */
     public final Setting<Integer> elytraCacheCullDistance = new Setting<>(5000);
-
+            // Elytra 安全降落方塊列表
+    public final Setting<List<Block>> elytraSafeLandingBlocks = new Setting<>(
+        new ArrayList<>(Arrays.asList(
+            Blocks.NETHERRACK,
+            Blocks.BLACKSTONE,
+            Blocks.BASALT,
+            Blocks.SOUL_SOIL,
+            Blocks.SOUL_SAND,
+            Blocks.NETHER_BRICKS,
+            Blocks.CRIMSON_NYLIUM,
+            Blocks.WARPED_NYLIUM,
+            Blocks.NETHER_WART_BLOCK,
+            Blocks.NETHER_GOLD_ORE,
+            Blocks.ANCIENT_DEBRIS,
+            Blocks.NETHER_QUARTZ_ORE,
+            Blocks.POLISHED_BLACKSTONE_BRICKS,
+            Blocks.OBSIDIAN,
+            // overworld / end, kept from the hardcoded list so elytra can still land outside the nether
+            Blocks.STONE,
+            Blocks.COBBLESTONE,
+            Blocks.DEEPSLATE,
+            Blocks.GRASS_BLOCK,
+            Blocks.SAND,
+            Blocks.RED_SAND,
+            Blocks.TERRACOTTA,
+            Blocks.GRAVEL,
+            Blocks.SNOW,
+            Blocks.ICE,
+            Blocks.MYCELIUM,
+            Blocks.PODZOL,
+            Blocks.DARK_OAK_LEAVES,
+            Blocks.JUNGLE_LEAVES,
+            Blocks.END_STONE,
+            Blocks.BEDROCK
+        ))
+    );
     /**
      * Should elytra consider nether brick a valid landing block
      */
@@ -1560,6 +1655,32 @@ public final class Settings {
      * Verbose chat logging in elytra mode
      */
     public final Setting<Boolean> elytraChatSpam = new Setting<>(false);
+
+
+    /**
+     * Allow the pathfinder to attempt flight in tighter spaces, useful in caves but can be dangerous.
+     */
+    public final Setting<Boolean> elytraAllowTightSpaces = new Setting<>(false);
+
+    /**
+     * Allow the pathfinder to fly above y 128 in the nether.
+     */
+    public final Setting<Boolean> elytraAllowAboveRoof = new Setting<>(false);
+
+    /**
+     * Allow the pathfinder to access the baritone cache to improve pathing
+     */
+    public final Setting<Boolean> elytraUseCache = new Setting<>(true);
+
+    /**
+     * Allow the pathfinder to fly above the build limit in the overworld and end.
+     */
+    public final Setting<Boolean> elytraAllowAboveBuildLimit = new Setting<>(true);
+
+    /**
+     * Minimum distance in blocks of an elytra trip before the pathfinder will try to fly above build limit. (Minimum: 32). Requires {@link #elytraAllowAboveBuildLimit} to be enabled.
+     */
+    public final Setting<Integer> elytraLongDistanceThreshold = new Setting<>(500);
 
     /**
      * Sneak when magma blocks are under feet
