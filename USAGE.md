@@ -61,7 +61,7 @@ Commands in Baritone:
 - `render` to fix glitched chunk rendering without having to reload all of them.
 - `reloadall` to reload Baritone's world cache or `saveall` to save Baritone's world cache.
 - `find` to search through Baritone's cache and attempt to find the location of the block.
-- `surface` or `top` to tell Baritone to head towards the closest surface-like area, this can be the surface or highest available air space.
+- `surface` or `top` to head to the highest non-air block in your column below `surfaceSearchYLimit` (default Y=140). Baritone targets the space above a block with collision, or the block itself for water and other blocks without collision. Use `set surfaceSearchYLimit 180` to change the limit.
 - `version` to get the version of Baritone you're running
 - `damn` daniel
 

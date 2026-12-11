@@ -700,7 +700,7 @@ public final class Settings {
     public final Setting<Boolean> logAsToast = new Setting<>(false);
 
     /**
-     * Print all the debug messages to chat
+     * Print debug messages to chat and log slow or failed path movements to the game log
      */
     public final Setting<Boolean> chatDebug = new Setting<>(false);
 
@@ -1227,6 +1227,11 @@ public final class Settings {
      * The "axis" command (aka GoalAxis) will go to a axis, or diagonal axis, at this Y level.
      */
     public final Setting<Integer> axisHeight = new Setting<>(120);
+
+    /**
+     * The exclusive upper Y limit for the surface/top command's block search in the player's column.
+     */
+    public final Setting<Integer> surfaceSearchYLimit = new Setting<>(140);
 
     /**
      * Disconnect from the server upon arriving at your goal

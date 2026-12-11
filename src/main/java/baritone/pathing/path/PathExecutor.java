@@ -32,10 +32,16 @@ import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
 import baritone.pathing.movement.movements.*;
 import baritone.utils.BlockStateInterface;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Tuple;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.*;
 
 import static baritone.api.pathing.movement.MovementStatus.*;
@@ -46,6 +52,9 @@ import static baritone.api.pathing.movement.MovementStatus.*;
  * @author leijurv
  */
 public class PathExecutor implements IPathExecutor, Helper {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("Baritone");
+    private static final int MOVEMENT_TRACE_INTERVAL = 20;
 
     private static final double MAX_MAX_DIST_FROM_PATH = 3;
     private static final double MAX_DIST_FROM_PATH = 2;
@@ -227,6 +236,7 @@ public class PathExecutor implements IPathExecutor, Helper {
         }
         MovementStatus movementStatus = movement.update();
         if (movementStatus == UNREACHABLE || movementStatus == FAILED) {
+            logMovementTrace("failed", movement, movementStatus, currentCost, false);
             logDebug("Movement returns status " + movementStatus);
             cancel();
             return true;
@@ -238,12 +248,19 @@ public class PathExecutor implements IPathExecutor, Helper {
             onTick();
             return true;
         } else {
-            sprintNextTick = shouldSprintNextTick();
+            int movementIndex = pathPosition;
+            boolean sprintRequested = behavior.baritone.getInputOverrideHandler().isInputForcedDown(Input.SPRINT);
+            sprintNextTick = shouldSprintNextTick(sprintRequested);
             if (!sprintNextTick) {
                 ctx.player().setSprinting(false); // letting go of control doesn't make you stop sprinting actually
             }
             ticksOnCurrent++;
-            if (ticksOnCurrent > currentMovementOriginalCostEstimate + Baritone.settings().movementTimeoutTicks.value) {
+            boolean timedOut = ticksOnCurrent > currentMovementOriginalCostEstimate + Baritone.settings().movementTimeoutTicks.value;
+            // Sprint transitions can advance the path and recursively tick the next movement.
+            if (movementIndex == pathPosition && (timedOut || ticksOnCurrent % MOVEMENT_TRACE_INTERVAL == 0)) {
+                logMovementTrace(timedOut ? "timeout" : "in progress", movement, movementStatus, currentCost, sprintRequested);
+            }
+            if (timedOut) {
                 // only cancel if the total time has exceeded the initial estimate
                 // as you break the blocks required, the remaining cost goes down, to the point where
                 // ticksOnCurrent is greater than recalculateCost + 100
@@ -254,6 +271,47 @@ public class PathExecutor implements IPathExecutor, Helper {
             }
         }
         return canCancel && flight == null; // movement is in progress, but if it reports cancellable, PathingBehavior is good to cut onto the next path
+    }
+
+    private void logMovementTrace(String reason, Movement movement, MovementStatus status, double currentCost, boolean sprintRequested) {
+        var settings = Baritone.settings();
+        if (!settings.chatDebug.value) {
+            return;
+        }
+
+        LocalPlayer player = ctx.player();
+        BetterBlockPos playerBlock = BetterBlockPos.from(player.blockPosition());
+        var inputHandler = behavior.baritone.getInputOverrideHandler();
+        EnumSet<Input> forcedInputs = EnumSet.noneOf(Input.class);
+        for (Input input : Input.values()) {
+            if (inputHandler.isInputForcedDown(input)) {
+                forcedInputs.add(input);
+            }
+        }
+
+        // Keep periodic samples in the game log so they don't fill chat.
+        LOGGER.info("[Baritone] Movement trace ({}): {} {} -> {}, step={}/{}, status={}, ticks={}, estimatedCost={}, currentCost={}",
+                reason, movement.getClass().getSimpleName(), movement.getSrc(), movement.getDest(),
+                pathPosition + 1, path.movements().size(), status, ticksOnCurrent, currentMovementOriginalCostEstimate, currentCost);
+        LOGGER.info("[Baritone] Movement trace: feet={}, pos={}, velocity={}, pose={}, onGround={}, horizontalCollision={}, verticalCollision={}",
+                ctx.playerFeet(), settings.censorCoordinates.value ? "<censored>" : player.position(), player.getDeltaMovement(),
+                player.getPose(), player.onGround(), player.horizontalCollision, player.verticalCollision);
+        LOGGER.info("[Baritone] Movement trace: inWater={}, underWater={}, swimming={}, sprinting={}, waterHeight={}, air={}/{}, food={}, "
+                        + "allowSwimming={}, allowSprint={}, sprintInWater={}, assumeWalkOnWater={}",
+                player.isInWater(), player.isUnderWater(), player.isSwimming(), player.isSprinting(), player.getFluidHeight(FluidTags.WATER),
+                player.getAirSupply(), player.getMaxAirSupply(), player.getFoodData().getFoodLevel(),
+                settings.allowSwimming.value, settings.allowSprint.value, settings.sprintInWater.value, settings.assumeWalkOnWater.value);
+        LOGGER.info("[Baritone] Movement trace: forcedInputs={}, sprintRequested={}, sprintNextTick={}, lastClientInput={} {}, targetRotation={}, viewRotation={}",
+                forcedInputs, sprintRequested, status.isComplete() ? "n/a" : Boolean.toString(sprintNextTick),
+                player.input.getClass().getSimpleName(), player.input.keyPresses, movement.getTargetRotation().orElse(null), ctx.playerRotations());
+        LOGGER.info("[Baritone] Movement trace: block columns (below, at, above, two above): player {}={}, dest {}={}",
+                playerBlock, blockColumn(playerBlock), movement.getDest(), blockColumn(movement.getDest()));
+    }
+
+    private List<BlockState> blockColumn(BlockPos pos) {
+        var world = ctx.world();
+        return List.of(world.getBlockState(pos.below()), world.getBlockState(pos),
+                world.getBlockState(pos.above()), world.getBlockState(pos.above(2)));
     }
 
     private Tuple<Double, BlockPos> closestPathPos(IPath path) {
@@ -345,9 +403,7 @@ public class PathExecutor implements IPathExecutor, Helper {
         return true;
     }
 
-    private boolean shouldSprintNextTick() {
-        boolean requested = behavior.baritone.getInputOverrideHandler().isInputForcedDown(Input.SPRINT);
-
+    private boolean shouldSprintNextTick(boolean requested) {
         // we'll take it from here, no need for minecraft to see we're holding down control and sprint for us
         behavior.baritone.getInputOverrideHandler().setInputForceState(Input.SPRINT, false);
 

@@ -31,7 +31,10 @@ import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
 import baritone.utils.BlockStateInterface;
 import com.google.common.collect.ImmutableSet;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction.Axis;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -40,7 +43,9 @@ import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
 
 import java.util.Optional;
 import java.util.Set;
@@ -78,6 +83,7 @@ public class MovementTraverse extends Movement {
         BlockState destOn = context.get(destX, y - 1, destZ);
         BlockState srcDown = context.get(x, y - 1, z);
         Block srcDownBlock = srcDown.getBlock();
+        boolean fromClimbable = MovementHelper.isClimbable(srcDownBlock);
         boolean standingOnABlock = MovementHelper.mustBeSolidToWalkOn(context, x, y - 1, z, srcDown);
         boolean frostWalker = standingOnABlock && !context.assumeWalkOnWater && MovementHelper.canUseFrostWalker(context, destOn);
         if (frostWalker || MovementHelper.canWalkOn(context, destX, y - 1, destZ, destOn)) { //this is a walk, not a bridge
@@ -104,11 +110,16 @@ public class MovementTraverse extends Movement {
                     WC += sneaking ? (SNEAK_ONE_BLOCK_COST - WALK_ONE_BLOCK_COST) / 2 : 0;
                 }
             }
-            double hardness1 = MovementHelper.getMiningDurationTicks(context, destX, y, destZ, pb1, false);
+            boolean floating = !fromClimbable && MovementHelper.isFloatingForMining(context, x, y, z, srcDown);
+            double hardness1 = MovementHelper.getMiningDurationTicks(context, destX, y, destZ, pb1, false, floating);
             if (hardness1 >= COST_INF) {
                 return COST_INF;
             }
-            double hardness2 = MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, pb0, true); // only include falling on the upper block to break
+            double hardness2 = MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, pb0, true, floating); // only include falling on the upper block to break
+            if (hardness2 != 0 && MovementHelper.isWater(pb1) && MovementHelper.isWaterWithoutSupport(destOn)) {
+                // Surface swimming needs existing headroom. Don't route through a flooded tunnel by mining its ceiling while afloat.
+                return COST_INF;
+            }
             if (hardness1 == 0 && hardness2 == 0) {
                 if (!water && !sneaking && context.canSprint) {
                     // If there's nothing in the way, and this isn't water, and we aren't sneak placing
@@ -118,13 +129,13 @@ public class MovementTraverse extends Movement {
                 }
                 return WC;
             }
-            if (MovementHelper.isClimbable(srcDownBlock)) {
+            if (fromClimbable) {
                 hardness1 *= 5;
                 hardness2 *= 5;
             }
             return WC + hardness1 + hardness2;
         } else {//this is a bridge, so we need to place a block
-            if (MovementHelper.isClimbable(srcDownBlock)) {
+            if (fromClimbable) {
                 return COST_INF;
             }
             if (MovementHelper.isReplaceable(destX, y - 1, destZ, destOn, context.bsi)) {
@@ -137,11 +148,12 @@ public class MovementTraverse extends Movement {
                 if (placeCost >= COST_INF) {
                     return COST_INF;
                 }
-                double hardness1 = MovementHelper.getMiningDurationTicks(context, destX, y, destZ, pb1, false);
+                boolean floating = MovementHelper.isFloatingForMining(context, x, y, z, srcDown);
+                double hardness1 = MovementHelper.getMiningDurationTicks(context, destX, y, destZ, pb1, false, floating);
                 if (hardness1 >= COST_INF) {
                     return COST_INF;
                 }
-                double hardness2 = MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, pb0, true); // only include falling on the upper block to break
+                double hardness2 = MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, pb0, true, floating); // only include falling on the upper block to break
                 double WC = throughWater ? context.waterWalkSpeed : WALK_ONE_BLOCK_COST;
                 for (int i = 0; i < 5; i++) {
                     int againstX = destX + HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP[i].getStepX();
@@ -275,7 +287,11 @@ public class MovementTraverse extends Movement {
             if (feet.getY() != dest.getY() && ladder && MovementHelper.isClimbable(destDown.getBlock())) {
                 state.setInput(Input.JUMP, true);
             }
-            MovementHelper.moveTowards(ctx, state, positionsToBreak[0]);
+            Vec3 target = VecUtils.getBlockPosCenter(dest);
+            if (ctx.player().isInWater() && MovementHelper.isWater(pb1)) {
+                target = centerInWaterway(ctx.player(), target);
+            }
+            MovementHelper.moveTowards(ctx, state, target);
             return state;
         } else {
             wasTheBridgeBlockAlwaysThere = false;
@@ -348,6 +364,25 @@ public class MovementTraverse extends Movement {
             MovementHelper.moveTowardsWithSlightRotation(ctx, state, dest);
             return state;
         }
+    }
+
+    private Vec3 centerInWaterway(LocalPlayer player, Vec3 target) {
+        boolean alongX = src.x != dest.x;
+        double sideways = alongX ? target.z - player.getZ() : target.x - player.getX();
+        var dimensions = player.getDimensions(Pose.STANDING);
+        if (Math.abs(sideways) <= (1 - dimensions.width()) / 2) {
+            return target;
+        }
+
+        // After a turn, the player's side can still overlap the neighboring column. Check at the path height
+        // so a low ceiling that we can swim under doesn't prevent moving forward.
+        double forward = alongX ? target.x - player.getX() : target.z - player.getZ();
+        AABB standing = dimensions.makeBoundingBox(player.getX(), dest.y, player.getZ());
+        AABB swept = alongX ? standing.expandTowards(forward, 0, 0) : standing.expandTowards(0, 0, forward);
+        if (Shapes.collide(alongX ? Axis.X : Axis.Z, standing, ctx.world().getBlockCollisions(player, swept), forward) == forward) {
+            return target;
+        }
+        return alongX ? new Vec3(player.getX(), target.y, target.z) : new Vec3(target.x, target.y, player.getZ());
     }
 
     @Override

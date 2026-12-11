@@ -78,23 +78,25 @@ public class MovementDescend extends Movement {
     }
 
     public static void cost(CalculationContext context, int x, int y, int z, int destX, int destZ, MutableMoveResult res) {
+        BlockState srcDown = context.get(x, y - 1, z);
+        Block fromDown = srcDown.getBlock();
+        if (MovementHelper.isClimbable(fromDown)) {
+            return;
+        }
+        boolean floating = MovementHelper.isFloatingForMining(context, x, y, z, srcDown);
         double totalCost = 0;
         BlockState destDown = context.get(destX, y - 1, destZ);
-        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y - 1, destZ, destDown, false);
+        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y - 1, destZ, destDown, false, floating);
         if (totalCost >= COST_INF) {
             return;
         }
-        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y, destZ, false);
+        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y, destZ, context.get(destX, y, destZ), false, floating);
         if (totalCost >= COST_INF) {
             return;
         }
-        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, true); // only the top block in the 3 we need to mine needs to consider the falling blocks above
+        // Only include falling blocks when estimating the highest block to break.
+        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, context.get(destX, y + 1, destZ), true, floating);
         if (totalCost >= COST_INF) {
-            return;
-        }
-
-        Block fromDown = context.get(x, y - 1, z).getBlock();
-        if (MovementHelper.isClimbable(fromDown)) {
             return;
         }
 

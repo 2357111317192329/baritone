@@ -614,9 +614,14 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static double getMiningDurationTicks(CalculationContext context, int x, int y, int z, BlockState state, boolean includeFalling) {
+        return getMiningDurationTicks(context, x, y, z, state, includeFalling, false);
+    }
+
+    static double getMiningDurationTicks(CalculationContext context, int x, int y, int z, BlockState state, boolean includeFalling, boolean floating) {
+        // The same block can be mined from different positions. Only cache the normal estimate.
         long[] keys = includeFalling ? context.miningKeysFalling : context.miningKeys;
-        if (keys == null || context.miningOwner != Thread.currentThread()) {
-            return getMiningDurationTicks0(context, x, y, z, state, includeFalling);
+        if (floating || keys == null || context.miningOwner != Thread.currentThread()) {
+            return getMiningDurationTicks0(context, x, y, z, state, includeFalling, floating);
         }
         // y is shifted so it's never negative, which means the all ones key would need y=4095. no
         long key = ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((y - context.minY) & 0xFFF);
@@ -625,13 +630,13 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (keys[slot] == key) {
             return vals[slot];
         }
-        double result = getMiningDurationTicks0(context, x, y, z, state, includeFalling);
+        double result = getMiningDurationTicks0(context, x, y, z, state, includeFalling, false);
         keys[slot] = key;
         vals[slot] = result;
         return result;
     }
 
-    static double getMiningDurationTicks0(CalculationContext context, int x, int y, int z, BlockState state, boolean includeFalling) {
+    private static double getMiningDurationTicks0(CalculationContext context, int x, int y, int z, BlockState state, boolean includeFalling, boolean floating) {
         Block block = state.getBlock();
         if (!canWalkThrough(context, x, y, z, state)) {
             if (!state.getFluidState().isEmpty()) {
@@ -648,18 +653,24 @@ public interface MovementHelper extends ActionCosts, Helper {
             if (strVsBlock <= 0) {
                 return COST_INF;
             }
-            double result = 1 / strVsBlock;
+            double result = (floating ? 5 : 1) / strVsBlock; // vanilla divides mining speed by five when off the ground
             result += context.breakBlockAdditionalCost;
             result *= mult;
             if (includeFalling) {
                 BlockState above = context.get(x, y + 1, z);
                 if (above.getBlock() instanceof FallingBlock) {
-                    result += getMiningDurationTicks(context, x, y + 1, z, above, true);
+                    result += getMiningDurationTicks(context, x, y + 1, z, above, true, floating);
                 }
             }
             return result;
         }
         return 0; // we won't actually mine it, so don't check fallings above
+    }
+
+    static boolean isFloatingForMining(CalculationContext context, int x, int y, int z, BlockState support) {
+        // Water can be pathable without giving the player anything to stand on.
+        return isWater(context.get(x, y, z))
+                && support.getCollisionShape(context.bsi.access, new BlockPos(x, y - 1, z)).isEmpty();
     }
 
     static boolean isBottomSlab(BlockState state) {
@@ -691,10 +702,12 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static void moveTowards(IPlayerContext ctx, MovementState state, BlockPos pos) {
+        moveTowards(ctx, state, VecUtils.getBlockPosCenter(pos));
+    }
+
+    static void moveTowards(IPlayerContext ctx, MovementState state, Vec3 pos) {
         state.setTarget(new MovementTarget(
-                RotationUtils.calcRotationFromVec3d(ctx.playerHead(),
-                        VecUtils.getBlockPosCenter(pos),
-                        ctx.playerRotations()).withPitch(ctx.playerRotations().getPitch()),
+                RotationUtils.calcRotationFromVec3d(ctx.playerHead(), pos, ctx.playerRotations()).withPitch(ctx.playerRotations().getPitch()),
                 false
         )).setInput(Input.MOVE_FORWARD, true);
     }
@@ -746,6 +759,11 @@ public interface MovementHelper extends ActionCosts, Helper {
     static boolean isWater(BlockState state) {
         Fluid f = state.getFluidState().getType();
         return f == Fluids.WATER || f == Fluids.FLOWING_WATER;
+    }
+
+    /** Water that can count as walkable at the surface without providing a solid floor. */
+    static boolean isWaterWithoutSupport(BlockState state) {
+        return isWater(state) && canWalkOnBlockState(state) == MAYBE;
     }
 
     /**

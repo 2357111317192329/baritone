@@ -17,17 +17,21 @@
 
 package baritone.command.defaults;
 
+import baritone.Baritone;
 import baritone.api.IBaritone;
 import baritone.api.command.Command;
 import baritone.api.command.argument.IArgConsumer;
 import baritone.api.command.exception.CommandException;
-import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.utils.BetterBlockPos;
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
-import net.minecraft.world.level.block.AirBlock;
 
 public class SurfaceCommand extends Command {
 
@@ -37,28 +41,29 @@ public class SurfaceCommand extends Command {
 
     @Override
     public void execute(String label, IArgConsumer args) throws CommandException {
+        final Level world = ctx.world();
         final BetterBlockPos playerPos = ctx.playerFeet();
-        final int surfaceLevel = ctx.world().getSeaLevel();
-        final int worldHeight = ctx.world().getHeight();
+        final int searchLimit = Mth.clamp(Baritone.settings().surfaceSearchYLimit.value, world.getMinY(), world.getMaxY() + 1);
+        final int minY = Math.max(world.getMinY(), playerPos.y - 1);
 
-        // Ensure this command will not run if you are above the surface level and the block above you is air
-        // As this would imply that your are already on the open surface
-        if (playerPos.getY() > surfaceLevel && ctx.world().getBlockState(playerPos.above()).getBlock() instanceof AirBlock) {
-            logDirect("Already at surface");
-            return;
-        }
+        for (int y = searchLimit - 1; y >= minY; y--) {
+            final BlockPos pos = new BlockPos(playerPos.x, y, playerPos.z);
+            final BlockState state = world.getBlockState(pos);
+            if (state.isAir()) {
+                continue;
+            }
 
-        final int startingYPos = Math.max(playerPos.getY(), surfaceLevel);
-
-        for (int currentIteratedY = startingYPos; currentIteratedY < worldHeight; currentIteratedY++) {
-            final BetterBlockPos newPos = new BetterBlockPos(playerPos.getX(), currentIteratedY, playerPos.getZ());
-
-            if (!(ctx.world().getBlockState(newPos).getBlock() instanceof AirBlock) && newPos.getY() > playerPos.getY()) {
-                Goal goal = new GoalBlock(newPos.above());
-                logDirect(String.format("Going to: %s", goal.toString()));
-                baritone.getCustomGoalProcess().setGoalAndPath(goal);
+            // A water surface is reached in the top water block itself.
+            final BlockPos target = state.getCollisionShape(world, pos).isEmpty() ? pos : pos.above();
+            if (target.getY() <= playerPos.y) {
+                logDirect("Already at surface");
                 return;
             }
+
+            GoalBlock goal = new GoalBlock(target);
+            logDirect(String.format("Going to: %s", goal));
+            baritone.getCustomGoalProcess().setGoalAndPath(goal);
+            return;
         }
         logDirect("No higher location found");
     }
@@ -76,9 +81,8 @@ public class SurfaceCommand extends Command {
     @Override
     public List<String> getLongDesc() {
         return Arrays.asList(
-                "The surface/top command tells Baritone to head towards the closest surface-like area.",
-                "",
-                "This can be the surface or the highest available air space, depending on circumstances.",
+                "Finds the highest non-air block in your column below surfaceSearchYLimit (default 140).",
+                "Baritone paths above a block with collision, or into a block without collision such as water.",
                 "",
                 "Usage:",
                 "> surface - Used to get out of caves, mines, ...",

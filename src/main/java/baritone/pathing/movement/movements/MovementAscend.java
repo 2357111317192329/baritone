@@ -66,6 +66,10 @@ public class MovementAscend extends Movement {
 
     public static double cost(CalculationContext context, int x, int y, int z, int destX, int destZ) {
         BlockState toPlace = context.get(destX, y, destZ);
+        if (MovementHelper.isWaterWithoutSupport(toPlace) && MovementHelper.isWater(context.get(destX, y + 1, destZ))) {
+            // The block below the surface isn't a step. Swim straight up before moving sideways.
+            return COST_INF;
+        }
         double additionalPlacementCost = 0;
         if (!MovementHelper.canWalkOn(context, destX, y, destZ, toPlace)) {
             additionalPlacementCost = context.costOfPlacingAt(destX, y, destZ, toPlace);
@@ -145,18 +149,19 @@ public class MovementAscend extends Movement {
             walk += context.jumpPenalty;
         }
 
+        boolean floating = MovementHelper.isFloatingForMining(context, x, y, z, srcDown);
         double totalCost = walk + additionalPlacementCost;
         // start with srcUp2 since we already have its state
         // includeFalling isn't needed because of the falling check above -- if srcUp3 is falling we will have already exited with COST_INF if we'd actually have to break it
-        totalCost += MovementHelper.getMiningDurationTicks(context, x, y + 2, z, srcUp2, false);
+        totalCost += MovementHelper.getMiningDurationTicks(context, x, y + 2, z, srcUp2, false, floating);
         if (totalCost >= COST_INF) {
             return COST_INF;
         }
-        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, false);
+        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, context.get(destX, y + 1, destZ), false, floating);
         if (totalCost >= COST_INF) {
             return COST_INF;
         }
-        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y + 2, destZ, true);
+        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y + 2, destZ, context.get(destX, y + 2, destZ), true, floating);
         return totalCost;
     }
 

@@ -74,10 +74,12 @@ public class MovementPillar extends Movement {
             return COST_INF;
         }
         BlockState srcUp = null;
-        if (MovementHelper.isWater(toBreak) && MovementHelper.isWater(fromState)) { // TODO should this also be allowed if toBreakBlock is air?
+        if (MovementHelper.isWater(fromState)) {
             srcUp = context.get(x, y + 1, z);
-            if (MovementHelper.isWater(srcUp)) {
-                return LADDER_UP_ONE_COST; // allow ascending pillars of water, but only if we're already in one
+            if (MovementHelper.isWater(srcUp) && (MovementHelper.isWater(toBreak)
+                    || (MovementHelper.canWalkThrough(context, x, y + 1, z, srcUp)
+                    && MovementHelper.canWalkThrough(context, x, y + 2, z, toBreak)))) {
+                return LADDER_UP_ONE_COST; // swim up the column, including the last block to the surface
             }
         }
         double placeCost = 0;

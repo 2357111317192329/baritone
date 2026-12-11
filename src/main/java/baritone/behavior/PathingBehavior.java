@@ -545,10 +545,12 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
                     }
                 }
                 if (talkAboutIt && current != null && current.getPath() != null) {
-                    if (goal.isInGoal(current.getPath().getDest())) {
-                        logDebug("Finished finding a path from " + start + " to " + goal + ". " + current.getPath().getNumNodesConsidered() + " nodes considered");
+                    IPath path = current.getPath();
+                    if (goal.isInGoal(path.getDest())) {
+                        logDebug("Finished finding a path from " + start + " to " + goal + ". " + path.getNumNodesConsidered() + " nodes considered");
                     } else {
-                        logDebug("Found path segment from " + start + " towards " + goal + ". " + current.getPath().getNumNodesConsidered() + " nodes considered");
+                        logDebug("Found path segment from " + start + " towards " + goal + ", ending at " + path.getDest()
+                                + " (" + path.movements().size() + " movements). " + path.getNumNodesConsidered() + " nodes considered");
                     }
                 }
                 synchronized (pathCalcLock) {
