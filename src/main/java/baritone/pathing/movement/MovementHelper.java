@@ -48,6 +48,7 @@ import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.block.state.properties.StairsShape;
 import net.minecraft.world.level.material.*;
 import net.minecraft.world.level.pathfinder.PathComputationType;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -157,6 +158,12 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block instanceof AirBlock) {
             return YES;
         }
+        if (block == Blocks.NETHER_PORTAL) {
+            // A portal has no collision and is a valid destination for enterPortal / GoalBlock.
+            // Its pathfindable flag is not sufficient for the movement cost calculation: otherwise
+            // entering the portal is treated as attempting to mine an unbreakable block.
+            return YES;
+        }
         if (block instanceof BaseFireBlock || block == Blocks.COBWEB || block == Blocks.END_PORTAL || block == Blocks.COCOA || block instanceof AbstractSkullBlock || block == Blocks.BUBBLE_COLUMN || block instanceof ShulkerBoxBlock || block instanceof SlabBlock || block instanceof TrapDoorBlock || block == Blocks.HONEY_BLOCK || block == Blocks.END_ROD || block == Blocks.SWEET_BERRY_BUSH || block == Blocks.POINTED_DRIPSTONE || block instanceof AmethystClusterBlock || block instanceof AzaleaBlock) {
             return NO;
         }
@@ -254,6 +261,9 @@ public interface MovementHelper extends ActionCosts, Helper {
         // through we can't jump through either (powder snow, honey, berry bushes, dripstone, blocksToAvoid...)
         if (canWalkThroughBlockState(state) == NO) {
             return NO;
+        }
+        if (state.getBlock() == Blocks.NETHER_PORTAL) {
+            return YES;
         }
         // exceptions - blocks that are isPassable true, but we can't actually jump through
         if (block instanceof BaseFireBlock
@@ -764,6 +774,24 @@ public interface MovementHelper extends ActionCosts, Helper {
     /** Water that can count as walkable at the surface without providing a solid floor. */
     static boolean isWaterWithoutSupport(BlockState state) {
         return isWater(state) && canWalkOnBlockState(state) == MAYBE;
+    }
+
+    /**
+     * A one deep puddle over solid ground, which can be walked through instead of bridged. The water log is
+     * the cell below the destination and the block below that has to be something we can stand on, so wading
+     * in only drops the player by one block at most and never into lava.
+     */
+    static boolean isWadeablePuddle(BlockState water, BlockState floor) {
+        return isWater(water) && !isWater(floor) && canWalkOnBlockState(floor) == YES;
+    }
+
+    /**
+     * Whether a player's bounding box overlaps the cell a block is about to be placed in. A server rejects such
+     * a placement, and farmland or dirt paths leave the feet 1/16 of a block below the top of a full block, so
+     * leaning over the cell we are filling is enough to make the click do nothing at all.
+     */
+    static boolean boundingBoxIntersectsBlock(AABB box, BlockPos pos) {
+        return box.intersects(new AABB(pos));
     }
 
     /**

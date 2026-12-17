@@ -44,6 +44,8 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static baritone.api.pathing.movement.ActionCosts.COST_INF;
 
@@ -53,6 +55,8 @@ import static baritone.api.pathing.movement.ActionCosts.COST_INF;
  * @author leijurv
  */
 public final class MineProcess extends BaritoneProcessHelper implements IMineProcess {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("Baritone");
 
     private BlockOptionalMetaLookup filter;
     private List<BlockPos> knownOreLocations;
@@ -185,7 +189,7 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
         List<BlockPos> locs = knownOreLocations;
         if (!locs.isEmpty()) {
             CalculationContext context = new CalculationContext(baritone);
-            List<BlockPos> locs2 = prune(context, new ArrayList<>(locs), filter, Baritone.settings().mineMaxOreLocationsCount.value, blacklist, droppedItemsScan());
+            List<BlockPos> locs2 = prune(context, new ArrayList<>(locs), filter, Baritone.settings().mineMaxOreLocationsCount.value, blacklist, droppedItemsScan(), true);
             // can't reassign locs, gotta make a new var locs2, because we use it in a lambda right here, and variables you use in a lambda must be effectively final
             Goal goal = new GoalComposite(locs2.stream().map(loc -> coalesce(loc, locs2, context)).toArray(Goal[]::new));
             knownOreLocations = locs2;
@@ -359,6 +363,14 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
     }
 
     public static List<BlockPos> searchWorld(CalculationContext ctx, BlockOptionalMetaLookup filter, int max, List<BlockPos> alreadyKnown, List<BlockPos> blacklist, List<BlockPos> dropped) {
+        return searchWorld(ctx, filter, max, alreadyKnown, blacklist, dropped, false);
+    }
+
+    /**
+     * Finds block locations for a fresh get-to-block request. The initial request must inspect loaded chunks even
+     * when cached locations already exist; otherwise a stale cache can hide a target that is currently nearby.
+     */
+    public static List<BlockPos> searchWorld(CalculationContext ctx, BlockOptionalMetaLookup filter, int max, List<BlockPos> alreadyKnown, List<BlockPos> blacklist, List<BlockPos> dropped, boolean scanLoadedChunks) {
         List<BlockPos> locs = new ArrayList<>();
         List<Block> untracked = new ArrayList<>();
         for (BlockOptionalMeta bom : filter.blocks()) {
@@ -379,21 +391,43 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
             }
         }
 
-        locs = prune(ctx, locs, filter, max, blacklist, dropped);
+        locs = prune(ctx, locs, filter, max, blacklist, dropped, false);
+        int cachedLocations = locs.size();
+        List<BlockPos> scannedLocations = Collections.emptyList();
 
-        if (!untracked.isEmpty() || (Baritone.settings().extendCacheOnThreshold.value && locs.size() < max)) {
-            locs.addAll(BaritoneAPI.getProvider().getWorldScanner().scanChunkRadius(
+        if (!untracked.isEmpty() || scanLoadedChunks
+                || (Baritone.settings().extendCacheOnThreshold.value && locs.size() < max)) {
+            scannedLocations = BaritoneAPI.getProvider().getWorldScanner().scanChunkRadius(
                     ctx.getBaritone().getPlayerContext(),
                     filter,
                     max,
                     10,
                     32
-            )); // maxSearchRadius is NOT sq
+            ); // maxSearchRadius is NOT sq
+            locs.addAll(scannedLocations);
         }
 
         locs.addAll(alreadyKnown);
 
-        return prune(ctx, locs, filter, max, blacklist, dropped);
+        if (scanLoadedChunks) {
+            for (BlockPos position : scannedLocations) {
+                BlockState state = ctx.get(position.getX(), position.getY(), position.getZ());
+                double miningCost = MovementHelper.getMiningDurationTicks(ctx, position.getX(), position.getY(), position.getZ(), state, true);
+                LOGGER.info("[Baritone] Fresh get-to-block candidate: position={}, state={}, loaded={}, miningCost={}, avoidBreaking={}, yAllowed={}",
+                        position, state.getBlock(), ctx.bsi.worldContainsLoadedChunk(position.getX(), position.getZ()),
+                        miningCost, MovementHelper.avoidBreaking(ctx.bsi, position.getX(), position.getY(), position.getZ(), state),
+                        position.getY() >= Baritone.settings().minYLevelWhileMining.value + ctx.world.dimensionType().minY()
+                                && position.getY() <= Baritone.settings().maxYLevelWhileMining.value);
+            }
+        }
+
+        List<BlockPos> result = prune(ctx, locs, filter, max, blacklist, dropped, false);
+        if (scanLoadedChunks) {
+            LOGGER.info("[Baritone] Fresh get-to-block scan: target={}, player={}, cached={}, scanned={}, retained={}, positions={}",
+                    filter.blocks(), ctx.getBaritone().getPlayerContext().playerFeet(), cachedLocations,
+                    scannedLocations.size(), result.size(), result);
+        }
+        return result;
     }
 
     private boolean addNearby() {
@@ -430,11 +464,11 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
                 }
             }
         }
-        knownOreLocations = prune(new CalculationContext(baritone), knownOreLocations, filter, Baritone.settings().mineMaxOreLocationsCount.value, blacklist, dropped);
+        knownOreLocations = prune(new CalculationContext(baritone), knownOreLocations, filter, Baritone.settings().mineMaxOreLocationsCount.value, blacklist, dropped, true);
         return true;
     }
 
-    private static List<BlockPos> prune(CalculationContext ctx, List<BlockPos> locs2, BlockOptionalMetaLookup filter, int max, List<BlockPos> blacklist, List<BlockPos> dropped) {
+    private static List<BlockPos> prune(CalculationContext ctx, List<BlockPos> locs2, BlockOptionalMetaLookup filter, int max, List<BlockPos> blacklist, List<BlockPos> dropped, boolean applyMiningFilters) {
         dropped.removeIf(drop -> {
             for (BlockPos pos : locs2) {
                 if (pos.distSqr(drop) <= 9 && filter.has(ctx.get(pos.getX(), pos.getY(), pos.getZ())) && MineProcess.plausibleToBreak(ctx, pos)) { // TODO maybe drop also has to be supported? no lava below?
@@ -451,19 +485,19 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
                 .filter(pos -> !ctx.bsi.worldContainsLoadedChunk(pos.getX(), pos.getZ()) || filter.has(ctx.get(pos.getX(), pos.getY(), pos.getZ())) || dropped.contains(pos))
 
                 // remove any that are implausible to mine (encased in bedrock, or touching lava)
-                .filter(pos -> MineProcess.plausibleToBreak(ctx, pos))
+                .filter(pos -> !applyMiningFilters || MineProcess.plausibleToBreak(ctx, pos))
 
                 .filter(pos -> {
-                    if (Baritone.settings().allowOnlyExposedOres.value) {
+                    if (applyMiningFilters && Baritone.settings().allowOnlyExposedOres.value) {
                         return isNextToAir(ctx, pos);
                     } else {
                         return true;
                     }
                 })
 
-                .filter(pos -> pos.getY() >= Baritone.settings().minYLevelWhileMining.value + ctx.world.dimensionType().minY())
+                .filter(pos -> !applyMiningFilters || pos.getY() >= Baritone.settings().minYLevelWhileMining.value + ctx.world.dimensionType().minY())
 
-                .filter(pos -> pos.getY() <= Baritone.settings().maxYLevelWhileMining.value)
+                .filter(pos -> !applyMiningFilters || pos.getY() <= Baritone.settings().maxYLevelWhileMining.value)
 
                 .filter(pos -> !blacklist.contains(pos))
 

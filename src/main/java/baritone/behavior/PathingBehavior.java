@@ -20,6 +20,7 @@ package baritone.behavior;
 import baritone.Baritone;
 import baritone.api.behavior.IPathingBehavior;
 import baritone.api.event.events.*;
+import baritone.api.event.events.type.EventState;
 import baritone.api.pathing.calc.IPath;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalXZ;
@@ -39,6 +40,7 @@ import baritone.utils.pathing.Favoring;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -76,6 +78,15 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
 
     private final LinkedBlockingQueue<PathEvent> toDispatch = new LinkedBlockingQueue<>();
 
+    /**
+     * Diagnostics only: how many times the server has repositioned us since the game started. A pathing stall
+     * that happens while this keeps climbing is the server rejecting our position, not a planning problem.
+     */
+    private volatile int serverPositionCorrections;
+    private volatile String lastPositionCorrection = "none";
+    private volatile int lastPositionCorrectionTick = -1;
+    private int ticks;
+
     public PathingBehavior(Baritone baritone) {
         super(baritone);
     }
@@ -101,6 +112,7 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
             baritone.getPathingControlManager().cancelEverything();
             return;
         }
+        ticks++;
 
         expectedSegmentStart = pathStart();
         baritone.getPathingControlManager().preTick();
@@ -114,6 +126,34 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         if (isPathing()) {
             event.setState(current.isSprinting());
         }
+    }
+
+    @Override
+    public void onReceivePacket(PacketEvent event) {
+        // Called from the netty thread; the counters are only ever read for diagnostics
+        if (event.getState() != EventState.PRE || !(event.getPacket() instanceof ClientboundPlayerPositionPacket packet)) {
+            return;
+        }
+        serverPositionCorrections++;
+        lastPositionCorrection = packet.change().position()
+                + (packet.relatives().isEmpty() ? "" : " " + packet.relatives());
+        lastPositionCorrectionTick = ticks;
+    }
+
+    public int getServerPositionCorrections() {
+        return serverPositionCorrections;
+    }
+
+    public String getLastPositionCorrection() {
+        return lastPositionCorrection;
+    }
+
+    /**
+     * @return ticks since the server last repositioned us, or -1 if it never has
+     */
+    public int getTicksSinceLastPositionCorrection() {
+        int tick = lastPositionCorrectionTick;
+        return tick < 0 ? -1 : ticks - tick;
     }
 
     private void tickPath() {

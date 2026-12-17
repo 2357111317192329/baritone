@@ -451,6 +451,14 @@ public abstract class Movement implements IMovement, MovementHelper {
         return currentState.getTarget().getRotation();
     }
 
+    /**
+     * Extra state for the movement trace, so a movement that is stuck can be diagnosed from the log
+     * alone. Movements that have nothing worth reporting return an empty string.
+     */
+    public String debugState() {
+        return "";
+    }
+
     @Override
     public void reset() {
         currentState = new MovementState().setStatus(MovementStatus.PREPPING);

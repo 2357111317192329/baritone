@@ -55,6 +55,12 @@ public class PathExecutor implements IPathExecutor, Helper {
 
     private static final Logger LOGGER = LoggerFactory.getLogger("Baritone");
     private static final int MOVEMENT_TRACE_INTERVAL = 20;
+    /**
+     * Once the player has spent this many ticks in the same block, sample the trace more often, so a stall
+     * leaves a usable record of what the movement was doing every tick instead of once per second
+     */
+    private static final int MOVEMENT_TRACE_STALL_TICKS = 20;
+    private static final int MOVEMENT_TRACE_STALL_INTERVAL = 10;
 
     private static final double MAX_MAX_DIST_FROM_PATH = 3;
     private static final double MAX_DIST_FROM_PATH = 2;
@@ -85,6 +91,13 @@ public class PathExecutor implements IPathExecutor, Helper {
 
     private boolean sprintNextTick;
     private SprintJump flight;
+
+    /**
+     * Diagnostics only: how long the player has been standing in the same block, so a stall can be spotted and
+     * traced more often even before the movement times out.
+     */
+    private BlockPos lastFeetBlock;
+    private int ticksInSameBlock;
 
     public PathExecutor(PathingBehavior behavior, IPath path) {
         this.behavior = behavior;
@@ -256,8 +269,16 @@ public class PathExecutor implements IPathExecutor, Helper {
             }
             ticksOnCurrent++;
             boolean timedOut = ticksOnCurrent > currentMovementOriginalCostEstimate + Baritone.settings().movementTimeoutTicks.value;
+            BlockPos feetNow = ctx.playerFeet();
+            if (feetNow.equals(lastFeetBlock)) {
+                ticksInSameBlock++;
+            } else {
+                lastFeetBlock = feetNow;
+                ticksInSameBlock = 0;
+            }
+            int traceInterval = ticksInSameBlock >= MOVEMENT_TRACE_STALL_TICKS ? MOVEMENT_TRACE_STALL_INTERVAL : MOVEMENT_TRACE_INTERVAL;
             // Sprint transitions can advance the path and recursively tick the next movement.
-            if (movementIndex == pathPosition && (timedOut || ticksOnCurrent % MOVEMENT_TRACE_INTERVAL == 0)) {
+            if (movementIndex == pathPosition && (timedOut || ticksOnCurrent % traceInterval == 0)) {
                 logMovementTrace(timedOut ? "timeout" : "in progress", movement, movementStatus, currentCost, sprintRequested);
             }
             if (timedOut) {
@@ -306,6 +327,15 @@ public class PathExecutor implements IPathExecutor, Helper {
                 player.input.getClass().getSimpleName(), player.input.keyPresses, movement.getTargetRotation().orElse(null), ctx.playerRotations());
         LOGGER.info("[Baritone] Movement trace: block columns (below, at, above, two above): player {}={}, dest {}={}",
                 playerBlock, blockColumn(playerBlock), movement.getDest(), blockColumn(movement.getDest()));
+        LOGGER.info("[Baritone] Movement trace: ticksInSameBlock={}, heldItem={}, serverPositionCorrections={}, ticksSinceServerCorrection={}, lastCorrection={}",
+                ticksInSameBlock, player.getMainHandItem(), behavior.getServerPositionCorrections(),
+                behavior.getTicksSinceLastPositionCorrection(), behavior.getLastPositionCorrection());
+        BlockStateInterface bsi = new BlockStateInterface(ctx);
+        LOGGER.info("[Baritone] Movement trace: toBreak={}, toPlace={}", movement.toBreak(bsi), movement.toPlace(bsi));
+        String movementState = movement.debugState();
+        if (!movementState.isEmpty()) {
+            LOGGER.info("[Baritone] Movement trace: movement state: {}", movementState);
+        }
     }
 
     private List<BlockState> blockColumn(BlockPos pos) {
@@ -770,6 +800,8 @@ public class PathExecutor implements IPathExecutor, Helper {
     private void onChangeInPathPosition() {
         clearKeys();
         ticksOnCurrent = 0;
+        lastFeetBlock = null;
+        ticksInSameBlock = 0;
     }
 
     private void clearKeys() {

@@ -189,15 +189,18 @@ public class MovementAscend extends Movement {
         BlockState jumpingOnto = BlockStateInterface.get(ctx, positionToPlace);
         if (!MovementHelper.canWalkOn(ctx, positionToPlace, jumpingOnto)) {
             ticksWithoutPlacement++;
-            if (MovementHelper.attemptToPlaceABlock(state, baritone, dest.below(), false, true) == PlaceResult.READY_TO_PLACE) {
+            boolean inTheWay = playerBlocksPlacement();
+            if (!inTheWay && MovementHelper.attemptToPlaceABlock(state, baritone, dest.below(), false, true) == PlaceResult.READY_TO_PLACE) {
                 state.setInput(Input.SNEAK, true);
                 if (ctx.player().isCrouching()) {
                     state.setInput(Input.CLICK_RIGHT, true);
                 }
             }
-            if (ticksWithoutPlacement > 10) {
-                // After 10 ticks without placement, we might be standing in the way, move back
-                state.setInput(Input.MOVE_BACK, true);
+            if (inTheWay || ticksWithoutPlacement > 10) {
+                // A block cannot be placed where we are standing, and after 10 ticks we might be in the way even
+                // when our box is clear of it. Face the step, then back up and try again from there.
+                MovementHelper.moveTowards(ctx, state, dest);
+                state.setInput(Input.MOVE_FORWARD, false).setInput(Input.MOVE_BACK, true);
             }
 
             return state;
@@ -249,6 +252,17 @@ public class MovementAscend extends Movement {
             }
         }
         return true;
+    }
+
+    private boolean playerBlocksPlacement() {
+        return MovementHelper.boundingBoxIntersectsBlock(ctx.player().getBoundingBox(), positionToPlace);
+    }
+
+    @Override
+    public String debugState() {
+        BlockState state = BlockStateInterface.get(ctx, positionToPlace);
+        return "placeBelow=" + state.getBlock() + ", walkable=" + MovementHelper.canWalkOn(ctx, positionToPlace, state)
+                + ", ticksWithoutPlacement=" + ticksWithoutPlacement + ", selfBlocked=" + playerBlocksPlacement();
     }
 
     @Override

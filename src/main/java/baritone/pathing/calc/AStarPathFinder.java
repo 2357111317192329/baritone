@@ -20,15 +20,18 @@ package baritone.pathing.calc;
 import baritone.Baritone;
 import baritone.api.pathing.calc.IPath;
 import baritone.api.pathing.goals.Goal;
+import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.movement.ActionCosts;
 import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.SettingsUtil;
 import baritone.pathing.calc.openset.BinaryHeapOpenSet;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.Moves;
 import baritone.utils.pathing.BetterWorldBorder;
 import baritone.utils.pathing.Favoring;
 import baritone.utils.pathing.MutableMoveResult;
+import net.minecraft.world.level.block.Blocks;
 
 import java.util.Optional;
 
@@ -99,7 +102,8 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
             PathNode currentNode = openSet.removeLowest();
             mostRecentConsidered = currentNode;
             numNodes++;
-            if (goal.isInGoal(currentNode.x, currentNode.y, currentNode.z)) {
+            if (goal.isInGoal(currentNode.x, currentNode.y, currentNode.z)
+                    || isPortalEntryGoal(currentNode.x, currentNode.y, currentNode.z)) {
                 this.numNodesConsidered = numNodes;
                 this.numMovementsConsidered = numMovementsConsidered;
                 logDebug("Took " + (System.currentTimeMillis() - startTime) + "ms, " + numMovementsConsidered + " movements considered");
@@ -211,5 +215,20 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
             logDebug("Took " + (System.currentTimeMillis() - startTime) + "ms, " + numMovementsConsidered + " movements considered");
         }
         return result;
+    }
+
+    /**
+     * A GoalBlock may point at the middle or upper block of a nether portal. The player cannot stand on either
+     * of those blocks because they have no floor; entering the supported bottom portal block is the physically
+     * reachable equivalent of reaching the requested portal.
+     */
+    private boolean isPortalEntryGoal(int x, int y, int z) {
+        if (!(goal instanceof GoalBlock portalGoal)
+                || x != portalGoal.x || z != portalGoal.z || y > portalGoal.y
+                || calcContext.get(portalGoal.x, portalGoal.y, portalGoal.z).getBlock() != Blocks.NETHER_PORTAL
+                || calcContext.get(x, y, z).getBlock() != Blocks.NETHER_PORTAL) {
+            return false;
+        }
+        return MovementHelper.canWalkOn(calcContext, x, y - 1, z);
     }
 }

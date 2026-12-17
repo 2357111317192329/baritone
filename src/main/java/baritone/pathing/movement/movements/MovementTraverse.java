@@ -53,9 +53,25 @@ import java.util.Set;
 public class MovementTraverse extends Movement {
 
     /**
+     * How long to keep trying to place the bridge block before walking through a one deep puddle instead.
+     * Placement from a clear position usually needs a handful of ticks for the aim to settle, so this is
+     * generous; only ticks spent close to the edge are counted.
+     */
+    private static final int MAX_BRIDGE_ATTEMPTS = 30;
+
+    /**
      * Did we have to place a bridge block or was it always there
      */
     private boolean wasTheBridgeBlockAlwaysThere = true;
+
+    /**
+     * Ticks spent in the bridge branch without the block appearing, and whether we gave up on it
+     */
+    private int bridgeTicks;
+    private boolean wading;
+    private boolean loggedSelfBlock;
+
+    private PlaceResult lastPlaceResult;
 
     public MovementTraverse(IBaritone baritone, BetterBlockPos from, BetterBlockPos to) {
         super(baritone, from, to, new BetterBlockPos[]{to.above(), to}, to.below());
@@ -65,6 +81,10 @@ public class MovementTraverse extends Movement {
     public void reset() {
         super.reset();
         wasTheBridgeBlockAlwaysThere = true;
+        bridgeTicks = 0;
+        wading = false;
+        loggedSelfBlock = false;
+        lastPlaceResult = null;
     }
 
     @Override
@@ -252,11 +272,24 @@ public class MovementTraverse extends Movement {
         }
 
         boolean isTheBridgeBlockThere = MovementHelper.canWalkOn(ctx, positionToPlace) || ladder || MovementHelper.canUseFrostWalker(ctx, positionToPlace);
-        BlockPos feet = ctx.playerFeet();
+        BetterBlockPos feet = ctx.playerFeet();
+        if (!isTheBridgeBlockThere) {
+            // Only count time spent close enough that the placement should be working, not the walk up to the edge
+            double distance = Math.max(Math.abs(ctx.player().position().x - (dest.getX() + 0.5D)), Math.abs(ctx.player().position().z - (dest.getZ() + 0.5D)));
+            if (distance < 1.5 && bridgeTicks++ > MAX_BRIDGE_ATTEMPTS && canWadeThroughPuddle()) {
+                if (!wading) {
+                    logDebug("Cannot place the bridge block at " + positionToPlace + ", wading through instead");
+                }
+                wading = true;
+            }
+        }
         if (feet.getY() != dest.getY() && !ladder) {
             logDebug("Wrong Y coordinate");
             if (feet.getY() < dest.getY()) {
-                System.out.println("In movement traverse");
+                if (wading) {
+                    // The water has to lift us out of the puddle, so keep pushing for the far side while it does
+                    MovementHelper.moveTowards(ctx, state, dest);
+                }
                 return state.setInput(Input.JUMP, true);
             }
             return state;
@@ -295,6 +328,13 @@ public class MovementTraverse extends Movement {
             return state;
         } else {
             wasTheBridgeBlockAlwaysThere = false;
+            if (wading) {
+                if (feet.equals(dest)) {
+                    return state.setStatus(MovementStatus.SUCCESS);
+                }
+                MovementHelper.moveTowardsWithSlightRotation(ctx, state, dest);
+                return state;
+            }
             Block standingOn = BlockStateInterface.get(ctx, feet.below()).getBlock();
             if (standingOn.equals(Blocks.SOUL_SAND) || standingOn instanceof SlabBlock) { // see issue #118
                 double dist = Math.max(Math.abs(dest.getX() + 0.5 - ctx.player().position().x), Math.abs(dest.getZ() + 0.5 - ctx.player().position().z));
@@ -305,7 +345,19 @@ public class MovementTraverse extends Movement {
                 }
             }
             double dist1 = Math.max(Math.abs(ctx.player().position().x - (dest.getX() + 0.5D)), Math.abs(ctx.player().position().z - (dest.getZ() + 0.5D)));
+            if (feet.equals(src) && playerBlocksPlacement(dest.below())) {
+                // The server will not place a block that intersects our own bounding box. Farmland and dirt
+                // paths leave the feet 1/16 of a block below the top of a full block, so just leaning over the
+                // cell we are filling is enough to make the click do nothing forever. Step back out of the cell,
+                // then place from there.
+                if (!loggedSelfBlock) {
+                    logDebug("Cannot place " + dest.below() + " without hitting our own box; stepping back to place it");
+                    loggedSelfBlock = true;
+                }
+                return backOutOfPlacement(state);
+            }
             PlaceResult p = MovementHelper.attemptToPlaceABlock(state, baritone, dest.below(), false, !Baritone.settings().assumeSafeWalk.value);
+            lastPlaceResult = p;
             if ((p == PlaceResult.READY_TO_PLACE || dist1 < 0.6) && !Baritone.settings().assumeSafeWalk.value) {
                 state.setInput(Input.SNEAK, true);
             }
@@ -364,6 +416,40 @@ public class MovementTraverse extends Movement {
             MovementHelper.moveTowardsWithSlightRotation(ctx, state, dest);
             return state;
         }
+    }
+
+    /**
+     * Whether our own bounding box is in the way of the block we are about to place. The server refuses such
+     * a placement, and with no feedback the click would be retried forever.
+     */
+    private boolean playerBlocksPlacement(BlockPos placeAt) {
+        return MovementHelper.boundingBoxIntersectsBlock(ctx.player().getBoundingBox(), placeAt);
+    }
+
+    /**
+     * Back out of the destination cell we are trying to fill, still facing it so MOVE_BACK moves us away.
+     */
+    private MovementState backOutOfPlacement(MovementState state) {
+        MovementHelper.moveTowards(ctx, state, dest);
+        return state.setInput(Input.MOVE_FORWARD, false)
+                .setInput(Input.MOVE_BACK, true);
+    }
+
+    /**
+     * A one deep puddle over solid ground that we can just walk through. Water filling the destination itself
+     * is a swim, not a bridge, so it does not take this path.
+     */
+    private boolean canWadeThroughPuddle() {
+        BetterBlockPos water = dest.below();
+        return MovementHelper.isWadeablePuddle(BlockStateInterface.get(ctx, water), BlockStateInterface.get(ctx, water.below()));
+    }
+
+    @Override
+    public String debugState() {
+        BlockPos placeAt = dest.below();
+        BlockState state = BlockStateInterface.get(ctx, placeAt);
+        return "bridgeBelow=" + state.getBlock() + ", bridgeTicks=" + bridgeTicks + ", wading=" + wading
+                + ", selfBlocked=" + playerBlocksPlacement(placeAt) + ", lastPlace=" + lastPlaceResult;
     }
 
     private Vec3 centerInWaterway(LocalPlayer player, Vec3 target) {
