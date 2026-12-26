@@ -260,7 +260,7 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
         if (Baritone.settings().internalMiningAirException.value && state.getBlock() instanceof AirBlock) {
             return true;
         }
-        return filter.has(state) && plausibleToBreak(context, pos);
+        return filter.has(state) && (!isMiningRestricted(state) || plausibleToBreak(context, pos));
     }
 
     private Goal coalesce(BlockPos loc, List<BlockPos> locs, CalculationContext context) {
@@ -413,10 +413,12 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
             for (BlockPos position : scannedLocations) {
                 BlockState state = ctx.get(position.getX(), position.getY(), position.getZ());
                 double miningCost = MovementHelper.getMiningDurationTicks(ctx, position.getX(), position.getY(), position.getZ(), state, true);
-                LOGGER.info("[Baritone] Fresh get-to-block candidate: position={}, state={}, loaded={}, miningCost={}, avoidBreaking={}, yAllowed={}",
+                boolean miningRestricted = isMiningRestricted(state);
+                LOGGER.info("[Baritone] Fresh get-to-block candidate: position={}, state={}, loaded={}, miningCost={}, avoidBreaking={}, miningRestricted={}, yAllowed={}",
                         position, state.getBlock(), ctx.bsi.worldContainsLoadedChunk(position.getX(), position.getZ()),
                         miningCost, MovementHelper.avoidBreaking(ctx.bsi, position.getX(), position.getY(), position.getZ(), state),
-                        position.getY() >= Baritone.settings().minYLevelWhileMining.value + ctx.world.dimensionType().minY()
+                        miningRestricted,
+                        !miningRestricted || position.getY() >= Baritone.settings().minYLevelWhileMining.value + ctx.world.dimensionType().minY()
                                 && position.getY() <= Baritone.settings().maxYLevelWhileMining.value);
             }
         }
@@ -471,7 +473,8 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
     private static List<BlockPos> prune(CalculationContext ctx, List<BlockPos> locs2, BlockOptionalMetaLookup filter, int max, List<BlockPos> blacklist, List<BlockPos> dropped, boolean applyMiningFilters) {
         dropped.removeIf(drop -> {
             for (BlockPos pos : locs2) {
-                if (pos.distSqr(drop) <= 9 && filter.has(ctx.get(pos.getX(), pos.getY(), pos.getZ())) && MineProcess.plausibleToBreak(ctx, pos)) { // TODO maybe drop also has to be supported? no lava below?
+                if (pos.distSqr(drop) <= 9 && filter.has(ctx.get(pos.getX(), pos.getY(), pos.getZ()))
+                        && (!applyMiningFilters || !isMiningRestricted(ctx, pos) || MineProcess.plausibleToBreak(ctx, pos))) { // TODO maybe drop also has to be supported? no lava below?
                     return true;
                 }
             }
@@ -485,19 +488,19 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
                 .filter(pos -> !ctx.bsi.worldContainsLoadedChunk(pos.getX(), pos.getZ()) || filter.has(ctx.get(pos.getX(), pos.getY(), pos.getZ())) || dropped.contains(pos))
 
                 // remove any that are implausible to mine (encased in bedrock, or touching lava)
-                .filter(pos -> !applyMiningFilters || MineProcess.plausibleToBreak(ctx, pos))
+                .filter(pos -> !applyMiningFilters || !isMiningRestricted(ctx, pos) || MineProcess.plausibleToBreak(ctx, pos))
 
                 .filter(pos -> {
-                    if (applyMiningFilters && Baritone.settings().allowOnlyExposedOres.value) {
+                    if (applyMiningFilters && isMiningRestricted(ctx, pos) && Baritone.settings().allowOnlyExposedOres.value) {
                         return isNextToAir(ctx, pos);
                     } else {
                         return true;
                     }
                 })
 
-                .filter(pos -> !applyMiningFilters || pos.getY() >= Baritone.settings().minYLevelWhileMining.value + ctx.world.dimensionType().minY())
+                .filter(pos -> !applyMiningFilters || !isMiningRestricted(ctx, pos) || pos.getY() >= Baritone.settings().minYLevelWhileMining.value + ctx.world.dimensionType().minY())
 
-                .filter(pos -> !applyMiningFilters || pos.getY() <= Baritone.settings().maxYLevelWhileMining.value)
+                .filter(pos -> !applyMiningFilters || !isMiningRestricted(ctx, pos) || pos.getY() <= Baritone.settings().maxYLevelWhileMining.value)
 
                 .filter(pos -> !blacklist.contains(pos))
 
@@ -508,6 +511,14 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
             return locs.subList(0, max);
         }
         return locs;
+    }
+
+    private static boolean isMiningRestricted(CalculationContext ctx, BlockPos pos) {
+        return isMiningRestricted(ctx.get(pos));
+    }
+
+    private static boolean isMiningRestricted(BlockState state) {
+        return Baritone.settings().mineOreBlocks.value.contains(state.getBlock());
     }
 
     public static boolean isNextToAir(CalculationContext ctx, BlockPos pos) {

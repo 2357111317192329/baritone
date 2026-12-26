@@ -968,18 +968,53 @@ public final class Settings {
     public final Setting<Integer> mineMaxOreLocationsCount = new Setting<>(64);
 
     /**
-     * Sets the minimum y level whilst mining - set to 0 to turn off.
+     * Sets the minimum y level whilst mining ores - set to 0 to turn off.
      * if world has negative y values, subtract the min world height to get the value to put here
+     * <p>
+     * Only applies to blocks listed in {@link #mineOreBlocks}.
      */
     public final Setting<Integer> minYLevelWhileMining = new Setting<>(0);
 
     /**
      * Sets the maximum y level to mine ores at.
+     * <p>
+     * Only applies to blocks listed in {@link #mineOreBlocks}.
      */
     public final Setting<Integer> maxYLevelWhileMining = new Setting<>(2031);
 
     /**
+     * Blocks treated as ores by {@link baritone.api.process.IMineProcess}.
+     * <p>
+     * Mining-specific restrictions ({@link #minYLevelWhileMining}, {@link #maxYLevelWhileMining},
+     * {@link #allowOnlyExposedOres}, and mining plausibility checks) only apply to blocks in this list.
+     * Other blocks mined with {@code #mine} are not restricted by those settings.
+     */
+    public final Setting<List<Block>> mineOreBlocks = new Setting<>(new ArrayList<>(Arrays.asList(
+            Blocks.COAL_ORE,
+            Blocks.DEEPSLATE_COAL_ORE,
+            Blocks.IRON_ORE,
+            Blocks.DEEPSLATE_IRON_ORE,
+            Blocks.COPPER_ORE,
+            Blocks.DEEPSLATE_COPPER_ORE,
+            Blocks.GOLD_ORE,
+            Blocks.DEEPSLATE_GOLD_ORE,
+            Blocks.REDSTONE_ORE,
+            Blocks.DEEPSLATE_REDSTONE_ORE,
+            Blocks.EMERALD_ORE,
+            Blocks.DEEPSLATE_EMERALD_ORE,
+            Blocks.LAPIS_ORE,
+            Blocks.DEEPSLATE_LAPIS_ORE,
+            Blocks.DIAMOND_ORE,
+            Blocks.DEEPSLATE_DIAMOND_ORE,
+            Blocks.NETHER_GOLD_ORE,
+            Blocks.NETHER_QUARTZ_ORE,
+            Blocks.ANCIENT_DEBRIS
+    )));
+
+    /**
      * This will only allow baritone to mine exposed ores, can be used to stop ore obfuscators on servers that use them.
+     * <p>
+     * Only applies to blocks listed in {@link #mineOreBlocks}.
      */
     public final Setting<Boolean> allowOnlyExposedOres = new Setting<>(false);
 
