@@ -154,6 +154,10 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static Ternary canWalkThroughBlockState(BlockState state) {
+        return canWalkThroughBlockState(state, null);
+    }
+
+    static Ternary canWalkThroughBlockState(BlockState state, List<Block> blocksToAvoid) {
         Block block = state.getBlock();
         if (block instanceof AirBlock) {
             return YES;
@@ -173,7 +177,7 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block == Blocks.POWDER_SNOW) {
             return NO;
         }
-        if (Baritone.settings().blocksToAvoid.value.contains(block)) {
+        if ((blocksToAvoid == null ? Baritone.settings().blocksToAvoid.value : blocksToAvoid).contains(block) && !isClimbablePassableShape(state)) {
             return NO;
         }
         if (block instanceof DoorBlock) {
@@ -206,6 +210,18 @@ public interface MovementHelper extends ActionCosts, Helper {
         } else {
             return NO;
         }
+    }
+
+    /**
+     * Climbable blocks such as ladders and vines do not fill their cell: the player stands inside
+     * them to climb, and Baritone's own movements traverse them. Check the actual collision shape
+     * so a config or addon that adds a climbable block to blocksToAvoid (to route around it) does
+     * not turn it into an obstacle that gets mined.
+     */
+    static boolean isClimbablePassableShape(BlockState state) {
+        return isClimbable(state.getBlock())
+                && !state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+                && state.isPathfindable(PathComputationType.LAND);
     }
 
     static boolean canWalkThroughPosition(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
